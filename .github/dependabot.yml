@@ -1,0 +1,132 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      angular:
+        patterns: ["@angular/*", "@angular-eslint/*"]
+      npm-development:
+        dependency-type: development
+        patterns: ["*"]
+      npm-production:
+        dependency-type: production
+        patterns: ["*"]
+    open-pull-requests-limit: 10
+    labels: [dependencies, frontend]
+
+  - package-ecosystem: nuget
+    directory: /estoque-service
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      estoque-nuget:
+        patterns: ["*"]
+    open-pull-requests-limit: 10
+    labels: [dependencies, backend]
+
+  - package-ecosystem: nuget
+    directory: /faturamento-service
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      faturamento-nuget:
+        patterns: ["*"]
+    open-pull-requests-limit: 10
+    labels: [dependencies, backend]
+
+  - package-ecosystem: docker
+    directory: /estoque-service
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      estoque-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker
+    directory: /estoque-service/migrations
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      estoque-migrations-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker
+    directory: /faturamento-service
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      faturamento-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker
+    directory: /faturamento-service/migrations
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      faturamento-migrations-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      frontend-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker
+    directory: /api-gateway
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      gateway-container:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      local-infrastructure:
+        patterns: ["*"]
+    labels: [dependencies, docker]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Sao_Paulo
+    groups:
+      github-actions:
+        patterns: ["*"]
+    open-pull-requests-limit: 10
+    labels: [dependencies, ci-cd]

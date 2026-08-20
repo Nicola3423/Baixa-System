@@ -1,0 +1,11 @@
+.env
+.idea/
+.vscode/
+.vs/
+**/bin/
+**/obj/
+**/node_modules/
+frontend/dist/
+frontend/.angular/
+coverage/
+.tmp/

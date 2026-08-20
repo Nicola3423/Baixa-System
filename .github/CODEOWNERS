@@ -1,0 +1,10 @@
+# Responsável inicial inferido do workspace. Troque por um usuário ou time real
+# do repositório caso o identificador GitHub do mantenedor seja diferente.
+* @Pichau
+
+/.github/ @Pichau
+/api-gateway/ @Pichau
+/estoque-service/ @Pichau
+/faturamento-service/ @Pichau
+/frontend/ @Pichau
+

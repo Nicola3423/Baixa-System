@@ -1,0 +1,72 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Api", "cmd\Faturamento.Api\Faturamento.Api.csproj", "{20000000-0000-0000-0000-000000000001}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Domain", "internal\Faturamento.Domain\Faturamento.Domain.csproj", "{20000000-0000-0000-0000-000000000002}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Application", "internal\Faturamento.Application\Faturamento.Application.csproj", "{20000000-0000-0000-0000-000000000003}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Infrastructure", "internal\Faturamento.Infrastructure\Faturamento.Infrastructure.csproj", "{20000000-0000-0000-0000-000000000004}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Migrations", "migrations\Faturamento.Migrations.csproj", "{20000000-0000-0000-0000-000000000005}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Domain.Tests", "tests\Faturamento.Domain.Tests\Faturamento.Domain.Tests.csproj", "{87E3027A-EA90-41BC-A3E1-C122716A7C87}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Application.Tests", "tests\Faturamento.Application.Tests\Faturamento.Application.Tests.csproj", "{668379C5-1CA8-46AE-95C2-7741FF25C1EC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Api.Tests", "tests\Faturamento.Api.Tests\Faturamento.Api.Tests.csproj", "{20000000-0000-0000-0000-000000000006}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Infrastructure.Tests", "tests\Faturamento.Infrastructure.Tests\Faturamento.Infrastructure.Tests.csproj", "{20000000-0000-0000-0000-000000000007}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Faturamento.Infrastructure.IntegrationTests", "tests\Faturamento.Infrastructure.IntegrationTests\Faturamento.Infrastructure.IntegrationTests.csproj", "{A6F4B99D-56CD-42D5-834C-6D6DB879E95A}"
+EndProject
+Global
+  GlobalSection(SolutionConfigurationPlatforms) = preSolution
+    Debug|Any CPU = Debug|Any CPU
+    Release|Any CPU = Release|Any CPU
+  EndGlobalSection
+  GlobalSection(ProjectConfigurationPlatforms) = postSolution
+    {20000000-0000-0000-0000-000000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000002}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000003}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000004}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000005}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000005}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000005}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000005}.Release|Any CPU.Build.0 = Release|Any CPU
+    {87E3027A-EA90-41BC-A3E1-C122716A7C87}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {87E3027A-EA90-41BC-A3E1-C122716A7C87}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {87E3027A-EA90-41BC-A3E1-C122716A7C87}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {87E3027A-EA90-41BC-A3E1-C122716A7C87}.Release|Any CPU.Build.0 = Release|Any CPU
+    {668379C5-1CA8-46AE-95C2-7741FF25C1EC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {668379C5-1CA8-46AE-95C2-7741FF25C1EC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {668379C5-1CA8-46AE-95C2-7741FF25C1EC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {668379C5-1CA8-46AE-95C2-7741FF25C1EC}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000006}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000006}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000006}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000006}.Release|Any CPU.Build.0 = Release|Any CPU
+    {20000000-0000-0000-0000-000000000007}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000007}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {20000000-0000-0000-0000-000000000007}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {20000000-0000-0000-0000-000000000007}.Release|Any CPU.Build.0 = Release|Any CPU
+    {A6F4B99D-56CD-42D5-834C-6D6DB879E95A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+    {A6F4B99D-56CD-42D5-834C-6D6DB879E95A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+    {A6F4B99D-56CD-42D5-834C-6D6DB879E95A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+    {A6F4B99D-56CD-42D5-834C-6D6DB879E95A}.Release|Any CPU.Build.0 = Release|Any CPU
+  EndGlobalSection
+EndGlobal

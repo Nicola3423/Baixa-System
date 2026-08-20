@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: estoque-service
+    metrics_path: /metrics
+    http_headers:
+      X-Gateway-Token:
+        files: ["/etc/prometheus/gateway-service-token"]
+    static_configs:
+      - targets: ["estoque-service:8080"]
+
+  - job_name: faturamento-service
+    metrics_path: /metrics
+    http_headers:
+      X-Gateway-Token:
+        files: ["/etc/prometheus/gateway-service-token"]
+    static_configs:
+      - targets: ["faturamento-service:8080"]

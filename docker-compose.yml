@@ -1,0 +1,192 @@
+name: korpo-notas-fiscais
+
+services:
+  estoque-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${ESTOQUE_DB:-estoque_db}
+      POSTGRES_USER: ${POSTGRES_USER:-nf_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local}
+    ports:
+      - "5433:5432"
+    volumes:
+      - estoque_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nf_user} -d ${ESTOQUE_DB:-estoque_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  faturamento-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${FATURAMENTO_DB:-faturamento_db}
+      POSTGRES_USER: ${POSTGRES_USER:-nf_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local}
+    ports:
+      - "5434:5432"
+    volumes:
+      - faturamento_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nf_user} -d ${FATURAMENTO_DB:-faturamento_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  estoque-migrations:
+    build:
+      context: ./estoque-service
+      dockerfile: migrations/Dockerfile
+    environment:
+      ESTOQUE_MIGRATION_DATABASE_URL: Host=estoque-db;Port=5432;Database=${ESTOQUE_DB:-estoque_db};Username=${POSTGRES_USER:-nf_user};Password=${POSTGRES_PASSWORD:-change-me-local};SSL Mode=Disable
+    depends_on:
+      estoque-db:
+        condition: service_healthy
+    restart: "no"
+
+  faturamento-migrations:
+    build:
+      context: ./faturamento-service
+      dockerfile: migrations/Dockerfile
+    environment:
+      FATURAMENTO_MIGRATION_DATABASE_URL: Host=faturamento-db;Port=5432;Database=${FATURAMENTO_DB:-faturamento_db};Username=${POSTGRES_USER:-nf_user};Password=${POSTGRES_PASSWORD:-change-me-local};SSL Mode=Disable
+    depends_on:
+      faturamento-db:
+        condition: service_healthy
+    restart: "no"
+
+  estoque-service:
+    # Nome estável usado pelo roteiro de teste de resiliência do README.
+    container_name: korp-estoque-service
+    build:
+      context: ./estoque-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Postgres: ${ESTOQUE_DATABASE_URL:-Host=estoque-db;Port=5432;Database=estoque_db;Username=nf_user;Password=change-me-local}
+      Redis__ConnectionString: ${REDIS_URL:-redis:6379}
+      Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
+      Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
+      Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
+      ServiceAuth__BillingToken: ${ESTOQUE_SERVICE_TOKEN:-development-service-token-change-me-123456}
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
+      Cors__AllowedOrigins__0: ${CORS_ALLOWED_ORIGIN:-http://localhost:4200}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "8081:8080"
+    depends_on:
+      estoque-migrations:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+
+  faturamento-service:
+    build:
+      context: ./faturamento-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Postgres: ${FATURAMENTO_DATABASE_URL:-Host=faturamento-db;Port=5432;Database=faturamento_db;Username=nf_user;Password=change-me-local}
+      Redis__ConnectionString: ${REDIS_URL:-redis:6379}
+      Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
+      Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
+      Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
+      Services__EstoqueUrl: ${ESTOQUE_SERVICE_URL:-http://estoque-service:8080}
+      Services__EstoqueServiceToken: ${ESTOQUE_SERVICE_TOKEN:-development-service-token-change-me-123456}
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
+      Cors__AllowedOrigins__0: ${CORS_ALLOWED_ORIGIN:-http://localhost:4200}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      - "8082:8080"
+    depends_on:
+      faturamento-migrations:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      estoque-service:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        ANGULAR_CONFIGURATION: docker
+    ports:
+      - "4200:8080"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+    environment:
+      ESTOQUE_UPSTREAM: estoque-service:8080
+      FATURAMENTO_UPSTREAM: faturamento-service:8080
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:4200}
+      NGINX_RESOLVER: 127.0.0.11:53
+      GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
+    ports:
+      - "8080:8080"
+    depends_on:
+      estoque-service:
+        condition: service_healthy
+      faturamento-service:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    configs:
+      - source: prometheus_gateway_token
+        target: /etc/prometheus/gateway-service-token
+    ports:
+      - "9090:9090"
+    depends_on:
+      estoque-service:
+        condition: service_healthy
+      faturamento-service:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-local}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  estoque_pg_data:
+  faturamento_pg_data:
+  frontend_node_modules:
+  prometheus_data:
+  grafana_data:
+
+configs:
+  prometheus_gateway_token:
+    content: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
