@@ -1,0 +1,121 @@
+name: Weekly security
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repository:
+    name: Repository vulnerability and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Generate SARIF
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-weekly-repository.sarif
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-weekly-repository.sarif
+          category: trivy-weekly-repository
+      - name: Enforce security gate
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  images:
+    name: Container scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: estoque
+            context: estoque-service
+          - service: faturamento
+            context: faturamento-service
+          - service: frontend
+            context: frontend
+          - service: api-gateway
+            context: api-gateway
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          load: true
+          push: false
+          tags: korpo/${{ matrix.service }}:security-scan
+          cache-from: type=gha,scope=security-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=security-${{ matrix.service }}
+      - name: Validate API Gateway nginx configuration
+        if: matrix.service == 'api-gateway'
+        run: >-
+          docker run --rm
+          -e ESTOQUE_UPSTREAM=localhost:8081
+          -e FATURAMENTO_UPSTREAM=localhost:8082
+          -e CORS_ALLOWED_ORIGIN=https://frontend.example
+          -e NGINX_RESOLVER=127.0.0.11:53
+          -e GATEWAY_SERVICE_TOKEN=ci-gateway-service-token-with-32-bytes-123456
+          korpo/api-gateway:security-scan
+          nginx -t -c /tmp/nginx/nginx.conf
+      - name: Validate frontend nginx configuration
+        if: matrix.service == 'frontend'
+        run: docker run --rm korpo/frontend:security-scan nginx -t -c /etc/nginx/nginx.conf
+      - name: Generate image SARIF
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: korpo/${{ matrix.service }}:security-scan
+          format: sarif
+          output: trivy-weekly-${{ matrix.service }}.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Upload image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-weekly-${{ matrix.service }}.sarif
+          category: trivy-weekly-image-${{ matrix.service }}
+      - name: Enforce image security gate
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: korpo/${{ matrix.service }}:security-scan
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

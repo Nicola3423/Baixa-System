@@ -1,0 +1,190 @@
+name: CD Staging
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy-estoque:
+    name: Deploy estoque staging
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - name: Stage estoque secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          DATABASE_URL: ${{ secrets.STAGING_ESTOQUE_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_ESTOQUE_MIGRATION_DATABASE_URL }}
+          REDIS_URL: ${{ secrets.STAGING_REDIS_URL }}
+          JWT_SECRET: ${{ secrets.STAGING_JWT_SECRET }}
+          SERVICE_TOKEN: ${{ secrets.STAGING_ESTOQUE_SERVICE_TOKEN }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.STAGING_GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test -n "$DATABASE_URL" || { echo "Secret STAGING_ESTOQUE_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$MIGRATION_DATABASE_URL" || { echo "Secret STAGING_ESTOQUE_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$REDIS_URL" || { echo "Secret STAGING_REDIS_URL is required." >&2; exit 1; }
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret STAGING_JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          test ${#SERVICE_TOKEN} -ge 32 || { echo "Secret STAGING_ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret STAGING_GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app korp-estoque-service-staging \
+            ConnectionStrings__Postgres="$DATABASE_URL" \
+            ESTOQUE_MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+            Redis__ConnectionString="$REDIS_URL" \
+            Jwt__Secret="$JWT_SECRET" \
+            ServiceAuth__BillingToken="$SERVICE_TOKEN" \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy estoque
+        working-directory: estoque-service
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --config fly.staging.toml --app korp-estoque-service-staging
+      - name: Validate estoque readiness
+        run: >-
+          curl --fail --silent --show-error --retry 12 --retry-delay 5
+          --retry-all-errors --max-time 10
+          https://korp-estoque-service-staging.fly.dev/ready > /dev/null
+
+  deploy-faturamento:
+    name: Deploy faturamento staging
+    needs: deploy-estoque
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - name: Stage faturamento secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          DATABASE_URL: ${{ secrets.STAGING_FATURAMENTO_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_FATURAMENTO_MIGRATION_DATABASE_URL }}
+          REDIS_URL: ${{ secrets.STAGING_REDIS_URL }}
+          JWT_SECRET: ${{ secrets.STAGING_JWT_SECRET }}
+          SERVICE_TOKEN: ${{ secrets.STAGING_ESTOQUE_SERVICE_TOKEN }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.STAGING_GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test -n "$DATABASE_URL" || { echo "Secret STAGING_FATURAMENTO_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$MIGRATION_DATABASE_URL" || { echo "Secret STAGING_FATURAMENTO_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$REDIS_URL" || { echo "Secret STAGING_REDIS_URL is required." >&2; exit 1; }
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret STAGING_JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          test ${#SERVICE_TOKEN} -ge 32 || { echo "Secret STAGING_ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret STAGING_GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app korp-faturamento-service-staging \
+            ConnectionStrings__Postgres="$DATABASE_URL" \
+            FATURAMENTO_MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+            Redis__ConnectionString="$REDIS_URL" \
+            Jwt__Secret="$JWT_SECRET" \
+            Services__EstoqueServiceToken="$SERVICE_TOKEN" \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy faturamento
+        working-directory: faturamento-service
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --config fly.staging.toml --app korp-faturamento-service-staging
+      - name: Validate faturamento readiness
+        run: >-
+          curl --fail --silent --show-error --retry 12 --retry-delay 5
+          --retry-all-errors --max-time 10
+          https://korp-faturamento-service-staging.fly.dev/ready > /dev/null
+
+  deploy-gateway:
+    name: Deploy gateway staging
+    needs: deploy-faturamento
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20.19.0
+      - name: Stage gateway service token
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.STAGING_GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret STAGING_GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app korp-api-gateway-staging \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy gateway
+        working-directory: api-gateway
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl deploy --remote-only --config fly.staging.toml --app korp-api-gateway-staging
+      - name: Validate gateway health
+        run: >-
+          curl --fail --silent --show-error --retry 12 --retry-delay 5
+          --retry-all-errors --max-time 10
+          https://korp-api-gateway-staging.fly.dev/health > /dev/null
+      - name: Validate authenticated routes and CORS through the gateway
+        env:
+          JWT_SECRET: ${{ secrets.STAGING_JWT_SECRET }}
+        run: |
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret STAGING_JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          TOKEN=$(NODE_ENV=ci node frontend/tools/generate-dev-jwt.mjs cd-staging-smoke)
+          BASE_URL="https://korp-api-gateway-staging.fly.dev"
+          CORRELATION_ID="cd-staging-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
+            -D "$RUNNER_TEMP/produtos-headers.txt" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Correlation-ID: $CORRELATION_ID" \
+            "$BASE_URL/api/produtos?limit=1" > /dev/null
+          curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Correlation-ID: $CORRELATION_ID" \
+            "$BASE_URL/api/notas?limit=1" > /dev/null
+          curl --fail --silent --show-error --max-time 10 -X OPTIONS \
+            -D "$RUNNER_TEMP/cors-headers.txt" \
+            -H "Origin: https://korp-notas-fiscais-staging.vercel.app" \
+            -H "Access-Control-Request-Method: GET" \
+            "$BASE_URL/api/produtos" > /dev/null
+          grep -qi "^X-Correlation-ID: $CORRELATION_ID" "$RUNNER_TEMP/produtos-headers.txt"
+          grep -qi '^Access-Control-Allow-Origin: https://korp-notas-fiscais-staging.vercel.app' "$RUNNER_TEMP/cors-headers.txt"
+
+  deploy-frontend:
+    name: Deploy frontend staging
+    needs: deploy-gateway
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Deploy the staging Vercel project
+        uses: amondnet/vercel-action@v42
+        with:
+          vercel-token: ${{ secrets.VERCEL_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
+          vercel-project-id: ${{ secrets.VERCEL_STAGING_PROJECT_ID }}
+          vercel-args: --prod --build-env ANGULAR_CONFIGURATION=staging
+          working-directory: frontend
+      - name: Validate stable staging frontend
+        run: >-
+          curl --fail --silent --show-error --retry 8 --retry-delay 3
+          --retry-all-errors --max-time 10
+          https://korp-notas-fiscais-staging.vercel.app/ > /dev/null

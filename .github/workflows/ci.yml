@@ -1,0 +1,436 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  NUGET_XMLDOC_MODE: skip
+
+jobs:
+  lint:
+    name: Lint (.NET + Angular)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Restore .NET
+        run: |
+          dotnet restore estoque-service/Estoque.Service.sln
+          dotnet restore faturamento-service/Faturamento.Service.sln
+
+      - name: Verify .NET formatting
+        run: |
+          dotnet format estoque-service/Estoque.Service.sln --verify-no-changes --no-restore
+          dotnet format faturamento-service/Faturamento.Service.sln --verify-no-changes --no-restore
+
+      - name: Angular ESLint
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+
+  test:
+    name: Unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres-estoque:
+        image: postgres:16
+        env:
+          POSTGRES_DB: estoque_test
+          POSTGRES_USER: estoque_test
+          POSTGRES_PASSWORD: integration-only-password
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U estoque_test -d estoque_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      postgres-faturamento:
+        image: postgres:16
+        env:
+          POSTGRES_DB: faturamento_test
+          POSTGRES_USER: faturamento_test
+          POSTGRES_PASSWORD: integration-only-password
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U faturamento_test -d faturamento_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ESTOQUE_TEST_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
+      ESTOQUE_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
+      FATURAMENTO_TEST_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
+      FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
+      REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore and build
+        run: |
+          dotnet restore estoque-service/Estoque.Service.sln
+          dotnet restore faturamento-service/Faturamento.Service.sln
+          dotnet build estoque-service/Estoque.Service.sln -c Release --no-restore -warnaserror
+          dotnet build faturamento-service/Faturamento.Service.sln -c Release --no-restore -warnaserror
+
+      - name: Validate EF Core migration snapshots
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --project estoque-service/migrations/Estoque.Migrations.csproj --context EstoqueDbContext --configuration Release --no-build
+          dotnet ef migrations has-pending-model-changes --project faturamento-service/migrations/Faturamento.Migrations.csproj --context FaturamentoDbContext --configuration Release --no-build
+
+      - name: Apply migrations
+        run: |
+          dotnet run --project estoque-service/migrations/Estoque.Migrations.csproj -c Release --no-build -- up
+          dotnet run --project faturamento-service/migrations/Faturamento.Migrations.csproj -c Release --no-build -- up
+          dotnet run --project estoque-service/migrations/Estoque.Migrations.csproj -c Release --no-build -- up
+          dotnet run --project faturamento-service/migrations/Faturamento.Migrations.csproj -c Release --no-build -- up
+
+      - name: Validate full EF Core rollback and reapply
+        run: |
+          dotnet run --project estoque-service/migrations/Estoque.Migrations.csproj -c Release --no-build -- down all
+          dotnet run --project faturamento-service/migrations/Faturamento.Migrations.csproj -c Release --no-build -- down all
+          dotnet run --project estoque-service/migrations/Estoque.Migrations.csproj -c Release --no-build -- up
+          dotnet run --project faturamento-service/migrations/Faturamento.Migrations.csproj -c Release --no-build -- up
+
+      - name: Run all tests
+        run: |
+          dotnet test estoque-service/Estoque.Service.sln -c Release --no-build --no-restore
+          dotnet test faturamento-service/Faturamento.Service.sln -c Release --no-build --no-restore
+
+  frontend-test:
+    name: Angular tests and coverage gate (80%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Angular tests with coverage
+        working-directory: frontend
+        run: npm run test:ci
+
+      - name: Enforce 80% Angular line coverage
+        working-directory: frontend
+        shell: node {0}
+        run: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          function findLcov(directory) {
+            if (!fs.existsSync(directory)) return [];
+            return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+              const fullPath = path.join(directory, entry.name);
+              if (entry.isDirectory()) return findLcov(fullPath);
+              return entry.name === 'lcov.info' ? [fullPath] : [];
+            });
+          }
+
+          const reports = findLcov('coverage');
+          if (reports.length === 0) {
+            console.error('Coverage gate failed: coverage/lcov.info was not generated.');
+            process.exit(1);
+          }
+
+          let found = 0;
+          let hit = 0;
+          for (const report of reports) {
+            for (const line of fs.readFileSync(report, 'utf8').split(/\r?\n/)) {
+              if (line.startsWith('LF:')) found += Number(line.slice(3));
+              if (line.startsWith('LH:')) hit += Number(line.slice(3));
+            }
+          }
+
+          if (found === 0) {
+            console.error('Coverage gate failed: no instrumented Angular lines were found.');
+            process.exit(1);
+          }
+
+          const percentage = (hit / found) * 100;
+          console.log(`Angular line coverage: ${percentage.toFixed(2)}% (${hit}/${found})`);
+          if (percentage < 80) {
+            console.error('Coverage gate failed: minimum is 80%.');
+            process.exit(1);
+          }
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: angular-coverage
+          path: frontend/coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  coverage:
+    name: Coverage gate (80%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres-estoque:
+        image: postgres:16
+        env:
+          POSTGRES_DB: estoque_test
+          POSTGRES_USER: estoque_test
+          POSTGRES_PASSWORD: integration-only-password
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U estoque_test -d estoque_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      postgres-faturamento:
+        image: postgres:16
+        env:
+          POSTGRES_DB: faturamento_test
+          POSTGRES_USER: faturamento_test
+          POSTGRES_PASSWORD: integration-only-password
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U faturamento_test -d faturamento_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ESTOQUE_TEST_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
+      ESTOQUE_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
+      FATURAMENTO_TEST_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
+      FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
+      REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build and migrate
+        run: |
+          dotnet tool install --global dotnet-coverage --version 18.10.0
+          dotnet restore estoque-service/Estoque.Service.sln
+          dotnet restore faturamento-service/Faturamento.Service.sln
+          dotnet build estoque-service/Estoque.Service.sln -c Release --no-restore -warnaserror
+          dotnet build faturamento-service/Faturamento.Service.sln -c Release --no-restore -warnaserror
+          dotnet run --project estoque-service/migrations/Estoque.Migrations.csproj -c Release --no-build -- up
+          dotnet run --project faturamento-service/migrations/Faturamento.Migrations.csproj -c Release --no-build -- up
+
+      - name: Collect coverage
+        run: |
+          mkdir -p coverage
+          dotnet-coverage collect "dotnet test estoque-service/Estoque.Service.sln -c Release --no-build --no-restore" -f cobertura -o coverage/estoque.xml
+          dotnet-coverage collect "dotnet test faturamento-service/Faturamento.Service.sln -c Release --no-build --no-restore" -f cobertura -o coverage/faturamento.xml
+
+      - name: Enforce 80% line coverage
+        shell: python
+        run: |
+          import pathlib
+          import sys
+          import xml.etree.ElementTree as ET
+
+          lines = {}
+          for report in pathlib.Path("coverage").glob("*.xml"):
+              root = ET.parse(report).getroot()
+              for klass in root.findall(".//class"):
+                  filename = klass.get("filename", "").replace("\\", "/").lower()
+                  production_roots = (
+                      "/estoque-service/internal/",
+                      "/estoque-service/cmd/",
+                      "/faturamento-service/internal/",
+                      "/faturamento-service/cmd/",
+                  )
+                  if not any(root in filename for root in production_roots):
+                      continue
+                  if "/obj/" in filename or "/bin/" in filename:
+                      continue
+                  for line in klass.findall("./lines/line"):
+                      key = (str(report), filename, line.get("number"))
+                      lines[key] = max(lines.get(key, 0), int(line.get("hits", "0")))
+
+          if not lines:
+              print("No production lines were found in coverage reports.", file=sys.stderr)
+              sys.exit(1)
+          covered = sum(1 for hits in lines.values() if hits > 0)
+          percentage = covered / len(lines) * 100
+          print(f"Combined production line coverage: {percentage:.2f}% ({covered}/{len(lines)})")
+          if percentage < 80:
+              print("Coverage gate failed: minimum is 80%.", file=sys.stderr)
+              sys.exit(1)
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: coverage-reports
+          path: coverage/*.xml
+          if-no-files-found: error
+          retention-days: 14
+
+  docker:
+    name: Docker build and image scan (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: estoque
+            context: estoque-service
+          - service: faturamento
+            context: faturamento-service
+          - service: frontend
+            context: frontend
+          - service: api-gateway
+            context: api-gateway
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          push: false
+          load: true
+          tags: korpo/${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Validate API Gateway nginx configuration
+        if: matrix.service == 'api-gateway'
+        run: >-
+          docker run --rm
+          -e ESTOQUE_UPSTREAM=localhost:8081
+          -e FATURAMENTO_UPSTREAM=localhost:8082
+          -e CORS_ALLOWED_ORIGIN=https://frontend.example
+          -e NGINX_RESOLVER=127.0.0.11:53
+          -e GATEWAY_SERVICE_TOKEN=ci-gateway-service-token-with-32-bytes-123456
+          korpo/api-gateway:ci
+          nginx -t -c /tmp/nginx/nginx.conf
+
+      - name: Validate frontend nginx configuration
+        if: matrix.service == 'frontend'
+        run: docker run --rm korpo/frontend:ci nginx -t -c /etc/nginx/nginx.conf
+
+      - name: Generate image SARIF report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: korpo/${{ matrix.service }}:ci
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Upload image SARIF to GitHub Security
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+          category: trivy-image-${{ matrix.service }}
+
+      - name: Block critical and high image vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: korpo/${{ matrix.service }}:ci
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trivy-image-${{ matrix.service }}
+          path: trivy-${{ matrix.service }}.sarif
+          if-no-files-found: error
+          retention-days: 14
+
+  security:
+    name: Trivy security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Generate repository SARIF report
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          exit-code: "0"
+
+      - name: Upload SARIF to GitHub Security
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-filesystem
+
+      - name: Block critical and high repository findings
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: trivy-sarif
+          path: trivy-results.sarif
+          if-no-files-found: error
+          retention-days: 14

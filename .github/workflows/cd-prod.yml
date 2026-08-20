@@ -1,0 +1,264 @@
+name: CD - Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Commit SHA de main previamente validado pelo CI/staging
+        required: true
+        type: string
+      confirm:
+        description: Digite DEPLOY para confirmar a promocao em producao
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  deployments: write
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate manual production promotion
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Require explicit confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          test "$CONFIRM" = "DEPLOY" || {
+            echo "Invalid confirmation. Type exactly DEPLOY." >&2
+            exit 1
+          }
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 0
+      - name: Resolve and validate commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          git fetch origin main
+          git merge-base --is-ancestor "$SHA" origin/main || {
+            echo "The selected commit does not belong to main." >&2
+            exit 1
+          }
+          CI_RUN=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&per_page=100" \
+            --jq ".workflow_runs[] | select(.head_sha == \"$SHA\") | .id" | head -n 1)
+          test -n "$CI_RUN" || {
+            echo "No successful CI push run was found for $SHA." >&2
+            exit 1
+          }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  deploy-estoque:
+    name: Deploy estoque-service
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - name: Stage estoque runtime and migration secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
+          ESTOQUE_DATABASE_URL: ${{ secrets.ESTOQUE_DATABASE_URL }}
+          ESTOQUE_MIGRATION_DATABASE_URL: ${{ secrets.ESTOQUE_MIGRATION_DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test -n "$ESTOQUE_FLY_APP" || { echo "Repository variable ESTOQUE_FLY_APP is required." >&2; exit 1; }
+          test -n "$ESTOQUE_DATABASE_URL" || { echo "Secret ESTOQUE_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$ESTOQUE_MIGRATION_DATABASE_URL" || { echo "Secret ESTOQUE_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app "$ESTOQUE_FLY_APP" \
+            ConnectionStrings__Postgres="$ESTOQUE_DATABASE_URL" \
+            ESTOQUE_MIGRATION_DATABASE_URL="$ESTOQUE_MIGRATION_DATABASE_URL" \
+            Redis__ConnectionString="$REDIS_URL" \
+            Jwt__Secret="$JWT_SECRET" \
+            ServiceAuth__BillingToken="$ESTOQUE_SERVICE_TOKEN" \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy estoque
+        working-directory: estoque-service
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
+        run: |
+          test -n "$ESTOQUE_FLY_APP" || { echo "Repository variable ESTOQUE_FLY_APP is required." >&2; exit 1; }
+          flyctl deploy --remote-only --app "$ESTOQUE_FLY_APP"
+      - name: Validate estoque readiness
+        env:
+          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
+          READY_URL: ${{ vars.ESTOQUE_READY_URL }}
+        run: |
+          READY_URL=${READY_URL:-https://${ESTOQUE_FLY_APP}.fly.dev/ready}
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$READY_URL" > /dev/null
+
+  deploy-faturamento:
+    name: Deploy faturamento-service
+    needs: [validate, deploy-estoque]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - name: Stage faturamento runtime and migration secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
+          FATURAMENTO_DATABASE_URL: ${{ secrets.FATURAMENTO_DATABASE_URL }}
+          FATURAMENTO_MIGRATION_DATABASE_URL: ${{ secrets.FATURAMENTO_MIGRATION_DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test -n "$FATURAMENTO_FLY_APP" || { echo "Repository variable FATURAMENTO_FLY_APP is required." >&2; exit 1; }
+          test -n "$FATURAMENTO_DATABASE_URL" || { echo "Secret FATURAMENTO_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$FATURAMENTO_MIGRATION_DATABASE_URL" || { echo "Secret FATURAMENTO_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
+          test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app "$FATURAMENTO_FLY_APP" \
+            ConnectionStrings__Postgres="$FATURAMENTO_DATABASE_URL" \
+            FATURAMENTO_MIGRATION_DATABASE_URL="$FATURAMENTO_MIGRATION_DATABASE_URL" \
+            Redis__ConnectionString="$REDIS_URL" \
+            Jwt__Secret="$JWT_SECRET" \
+            Services__EstoqueServiceToken="$ESTOQUE_SERVICE_TOKEN" \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy faturamento
+        working-directory: faturamento-service
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
+        run: |
+          test -n "$FATURAMENTO_FLY_APP" || { echo "Repository variable FATURAMENTO_FLY_APP is required." >&2; exit 1; }
+          flyctl deploy --remote-only --app "$FATURAMENTO_FLY_APP"
+      - name: Validate faturamento readiness
+        env:
+          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
+          READY_URL: ${{ vars.FATURAMENTO_READY_URL }}
+        run: |
+          READY_URL=${READY_URL:-https://${FATURAMENTO_FLY_APP}.fly.dev/ready}
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$READY_URL" > /dev/null
+
+  deploy-gateway:
+    name: Deploy API Gateway
+    needs: [validate, deploy-faturamento]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@1.6
+        with:
+          version: 0.4.76
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20.19.0
+      - name: Stage gateway service token
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
+          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
+        run: |
+          test -n "$GATEWAY_FLY_APP" || { echo "Repository variable GATEWAY_FLY_APP is required." >&2; exit 1; }
+          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
+          flyctl secrets set --stage --app "$GATEWAY_FLY_APP" \
+            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
+      - name: Deploy gateway
+        working-directory: api-gateway
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
+        run: |
+          test -n "$GATEWAY_FLY_APP" || { echo "Repository variable GATEWAY_FLY_APP is required." >&2; exit 1; }
+          flyctl deploy --remote-only --app "$GATEWAY_FLY_APP"
+      - name: Validate gateway health
+        env:
+          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
+          HEALTH_URL: ${{ vars.GATEWAY_HEALTH_URL }}
+        run: |
+          HEALTH_URL=${HEALTH_URL:-https://${GATEWAY_FLY_APP}.fly.dev/health}
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$HEALTH_URL" > /dev/null
+      - name: Validate authenticated routes and CORS through the gateway
+        env:
+          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: |
+          test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
+          TOKEN=$(NODE_ENV=ci node frontend/tools/generate-dev-jwt.mjs cd-production-smoke)
+          BASE_URL="https://${GATEWAY_FLY_APP}.fly.dev"
+          CORRELATION_ID="cd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
+            -D "$RUNNER_TEMP/produtos-headers.txt" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Correlation-ID: $CORRELATION_ID" \
+            "$BASE_URL/api/produtos?limit=1" > /dev/null
+          curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Correlation-ID: $CORRELATION_ID" \
+            "$BASE_URL/api/notas?limit=1" > /dev/null
+          curl --fail --silent --show-error --max-time 10 -X OPTIONS \
+            -D "$RUNNER_TEMP/cors-headers.txt" \
+            -H "Origin: https://korp-notas-fiscais.vercel.app" \
+            -H "Access-Control-Request-Method: GET" \
+            "$BASE_URL/api/produtos" > /dev/null
+          grep -qi "^X-Correlation-ID: $CORRELATION_ID" "$RUNNER_TEMP/produtos-headers.txt"
+          grep -qi '^Access-Control-Allow-Origin: https://korp-notas-fiscais.vercel.app' "$RUNNER_TEMP/cors-headers.txt"
+
+  deploy-frontend:
+    name: Deploy frontend to Vercel
+    needs: [validate, deploy-gateway]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - name: Deploy production frontend
+        id: vercel
+        uses: amondnet/vercel-action@v42
+        with:
+          vercel-token: ${{ secrets.VERCEL_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
+          vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
+          vercel-args: --prod
+          working-directory: frontend
+      - name: Validate deployed frontend
+        env:
+          FRONTEND_URL: ${{ steps.vercel.outputs.preview-url }}
+        run: |
+          test -n "$FRONTEND_URL" || { echo "Vercel did not return the deployment URL." >&2; exit 1; }
+          curl --fail --silent --show-error --retry 8 --retry-delay 3 --retry-all-errors --max-time 10 "https://${FRONTEND_URL#https://}" > /dev/null
+          curl --fail --silent --show-error --retry 8 --retry-delay 3 --retry-all-errors --max-time 10 \
+            -D "$RUNNER_TEMP/frontend-production-headers.txt" \
+            https://korp-notas-fiscais.vercel.app/ > /dev/null
+          grep -qi '^Content-Security-Policy:.*https://korp-api-gateway.fly.dev' \
+            "$RUNNER_TEMP/frontend-production-headers.txt"
