@@ -22,7 +22,7 @@ RUN dotnet publish cmd/Estoque.Api/Estoque.Api.csproj \
       -p:DebugType=None -p:DebugSymbols=false -p:InvariantGlobalization=true
 
 # A imagem chiseled não contém shell nem gerenciador de pacotes.
-FROM mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS runtime
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
