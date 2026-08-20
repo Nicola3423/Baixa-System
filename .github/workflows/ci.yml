@@ -23,13 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
@@ -92,8 +92,8 @@ jobs:
       FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
@@ -134,8 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
@@ -192,7 +192,7 @@ jobs:
             process.exit(1);
           }
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: angular-coverage
@@ -241,8 +241,8 @@ jobs:
       FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
@@ -298,7 +298,7 @@ jobs:
               print("Coverage gate failed: minimum is 80%.", file=sys.stderr)
               sys.exit(1)
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-reports
@@ -326,9 +326,9 @@ jobs:
           - service: api-gateway
             context: api-gateway
     steps:
-      - uses: actions/checkout@v6
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           push: false
@@ -354,7 +354,7 @@ jobs:
         run: docker run --rm korpo/frontend:ci nginx -t -c /etc/nginx/nginx.conf
 
       - name: Generate image SARIF report
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:ci
@@ -366,13 +366,13 @@ jobs:
 
       - name: Upload image SARIF to GitHub Security
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: trivy-${{ matrix.service }}.sarif
           category: trivy-image-${{ matrix.service }}
 
       - name: Block critical and high image vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:ci
@@ -381,7 +381,7 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: trivy-image-${{ matrix.service }}
@@ -397,9 +397,9 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
       - name: Generate repository SARIF report
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: fs
           scan-ref: .
@@ -412,13 +412,13 @@ jobs:
 
       - name: Upload SARIF to GitHub Security
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: trivy-results.sarif
           category: trivy-filesystem
 
       - name: Block critical and high repository findings
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: fs
           scan-ref: .
@@ -427,7 +427,7 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: trivy-sarif

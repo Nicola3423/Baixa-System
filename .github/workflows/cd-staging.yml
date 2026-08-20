@@ -1,10 +1,7 @@
 name: CD Staging
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,13 +14,10 @@ concurrency:
 jobs:
   deploy-estoque:
     name: Deploy estoque staging
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     environment: staging
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - uses: superfly/flyctl-actions/setup-flyctl@1.6
         with:
           version: 0.4.76
@@ -67,9 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: staging
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - uses: superfly/flyctl-actions/setup-flyctl@1.6
         with:
           version: 0.4.76
@@ -113,13 +105,11 @@ jobs:
     runs-on: ubuntu-latest
     environment: staging
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - uses: superfly/flyctl-actions/setup-flyctl@1.6
         with:
           version: 0.4.76
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v4
         with:
           node-version: 20.19.0
       - name: Stage gateway service token
@@ -171,9 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: staging
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - name: Deploy the staging Vercel project
         uses: amondnet/vercel-action@v42
         with:
