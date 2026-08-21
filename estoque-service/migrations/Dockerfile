@@ -1,12 +1,12 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0-alpine AS build
 WORKDIR /src
 COPY migrations/Estoque.Migrations.csproj migrations/
-COPY internal/Estoque.Infrastructure/Estoque.Infrastructure.csproj internal/Estoque.Infrastructure/
-COPY internal/Estoque.Application/Estoque.Application.csproj internal/Estoque.Application/
-COPY internal/Estoque.Domain/Estoque.Domain.csproj internal/Estoque.Domain/
+COPY src/Estoque.Infrastructure/Estoque.Infrastructure.csproj src/Estoque.Infrastructure/
+COPY src/Estoque.Application/Estoque.Application.csproj src/Estoque.Application/
+COPY src/Estoque.Domain/Estoque.Domain.csproj src/Estoque.Domain/
 RUN dotnet restore migrations/Estoque.Migrations.csproj
 COPY migrations/ migrations/
-COPY internal/ internal/
+COPY src/ src/
 RUN dotnet publish migrations/Estoque.Migrations.csproj -c Release -o /app/publish --no-restore
 
 FROM mcr.microsoft.com/dotnet/runtime:8.0-alpine AS runtime

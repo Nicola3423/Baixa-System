@@ -35,10 +35,10 @@ Controllers foram escolhidos em vez de Minimal APIs porque o domínio possui vá
 
 | Diretório | Responsabilidade |
 |---|---|
-| `cmd/*Api` | Controllers, middleware, auth, health, DI e composição da aplicação |
-| `internal/*Domain` | Entidades, value objects, erros e interfaces sem ASP.NET/EF |
-| `internal/*Application` | Use cases e DTOs; regras puras e orquestração |
-| `internal/*Infrastructure` | Npgsql, EF Core, Redis e cliente HTTP resiliente |
+| `src/*Api` | Controllers, middleware, auth, health, DI e composição da aplicação |
+| `src/*Domain` | Entidades, value objects, erros e interfaces sem ASP.NET/EF |
+| `src/*Application` | Use cases e DTOs; regras puras e orquestração |
+| `src/*Infrastructure` | Npgsql, EF Core, Redis e cliente HTTP resiliente |
 | `migrations` | EF Core Migrations e executável de aplicação/rollback separado da API |
 | `tests` | Testes de domínio, aplicação, contrato, infraestrutura e integração PostgreSQL |
 

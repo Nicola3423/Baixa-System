@@ -15,7 +15,7 @@
     <PackageReference Include="StackExchange.Redis" Version="2.8.24" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\internal\Faturamento.Application\Faturamento.Application.csproj" />
-    <ProjectReference Include="..\..\internal\Faturamento.Infrastructure\Faturamento.Infrastructure.csproj" />
+    <ProjectReference Include="..\Faturamento.Application\Faturamento.Application.csproj" />
+    <ProjectReference Include="..\Faturamento.Infrastructure\Faturamento.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

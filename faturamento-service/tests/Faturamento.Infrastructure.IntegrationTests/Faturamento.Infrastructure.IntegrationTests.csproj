@@ -15,8 +15,8 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\internal\Faturamento.Application\Faturamento.Application.csproj" />
-    <ProjectReference Include="..\..\internal\Faturamento.Domain\Faturamento.Domain.csproj" />
-    <ProjectReference Include="..\..\internal\Faturamento.Infrastructure\Faturamento.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Faturamento.Application\Faturamento.Application.csproj" />
+    <ProjectReference Include="..\..\src\Faturamento.Domain\Faturamento.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Faturamento.Infrastructure\Faturamento.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

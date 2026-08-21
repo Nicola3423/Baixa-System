@@ -2,17 +2,17 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0-jammy AS restore
 WORKDIR /src
 
-COPY ["cmd/Faturamento.Api/Faturamento.Api.csproj", "cmd/Faturamento.Api/"]
-COPY ["internal/Faturamento.Application/Faturamento.Application.csproj", "internal/Faturamento.Application/"]
-COPY ["internal/Faturamento.Domain/Faturamento.Domain.csproj", "internal/Faturamento.Domain/"]
-COPY ["internal/Faturamento.Infrastructure/Faturamento.Infrastructure.csproj", "internal/Faturamento.Infrastructure/"]
+COPY ["src/Faturamento.Api/Faturamento.Api.csproj", "src/Faturamento.Api/"]
+COPY ["src/Faturamento.Application/Faturamento.Application.csproj", "src/Faturamento.Application/"]
+COPY ["src/Faturamento.Domain/Faturamento.Domain.csproj", "src/Faturamento.Domain/"]
+COPY ["src/Faturamento.Infrastructure/Faturamento.Infrastructure.csproj", "src/Faturamento.Infrastructure/"]
 COPY ["migrations/Faturamento.Migrations.csproj", "migrations/"]
-RUN dotnet restore cmd/Faturamento.Api/Faturamento.Api.csproj -r linux-x64 \
+RUN dotnet restore src/Faturamento.Api/Faturamento.Api.csproj -r linux-x64 \
     && dotnet restore migrations/Faturamento.Migrations.csproj -r linux-x64
 
 FROM restore AS publish
 COPY . .
-RUN dotnet publish cmd/Faturamento.Api/Faturamento.Api.csproj \
+RUN dotnet publish src/Faturamento.Api/Faturamento.Api.csproj \
       -c Release -r linux-x64 --self-contained false --no-restore \
       -o /out/api -p:PublishSingleFile=true \
       -p:DebugType=None -p:DebugSymbols=false -p:InvariantGlobalization=true \

@@ -2,17 +2,17 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0-jammy AS restore
 WORKDIR /src
 
-COPY ["cmd/Estoque.Api/Estoque.Api.csproj", "cmd/Estoque.Api/"]
-COPY ["internal/Estoque.Application/Estoque.Application.csproj", "internal/Estoque.Application/"]
-COPY ["internal/Estoque.Domain/Estoque.Domain.csproj", "internal/Estoque.Domain/"]
-COPY ["internal/Estoque.Infrastructure/Estoque.Infrastructure.csproj", "internal/Estoque.Infrastructure/"]
+COPY ["src/Estoque.Api/Estoque.Api.csproj", "src/Estoque.Api/"]
+COPY ["src/Estoque.Application/Estoque.Application.csproj", "src/Estoque.Application/"]
+COPY ["src/Estoque.Domain/Estoque.Domain.csproj", "src/Estoque.Domain/"]
+COPY ["src/Estoque.Infrastructure/Estoque.Infrastructure.csproj", "src/Estoque.Infrastructure/"]
 COPY ["migrations/Estoque.Migrations.csproj", "migrations/"]
-RUN dotnet restore cmd/Estoque.Api/Estoque.Api.csproj -r linux-x64 \
+RUN dotnet restore src/Estoque.Api/Estoque.Api.csproj -r linux-x64 \
     && dotnet restore migrations/Estoque.Migrations.csproj -r linux-x64
 
 FROM restore AS publish
 COPY . .
-RUN dotnet publish cmd/Estoque.Api/Estoque.Api.csproj \
+RUN dotnet publish src/Estoque.Api/Estoque.Api.csproj \
       -c Release -r linux-x64 --self-contained false --no-restore \
       -o /out/api -p:PublishSingleFile=true \
       -p:DebugType=None -p:DebugSymbols=false -p:InvariantGlobalization=true \

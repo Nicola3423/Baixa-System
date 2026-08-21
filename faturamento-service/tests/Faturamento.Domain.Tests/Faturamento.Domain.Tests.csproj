@@ -15,6 +15,6 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\internal\Faturamento.Domain\Faturamento.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Faturamento.Domain\Faturamento.Domain.csproj" />
   </ItemGroup>
 </Project>

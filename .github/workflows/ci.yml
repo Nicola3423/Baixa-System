@@ -275,10 +275,8 @@ jobs:
               for klass in root.findall(".//class"):
                   filename = klass.get("filename", "").replace("\\", "/").lower()
                   production_roots = (
-                      "/estoque-service/internal/",
-                      "/estoque-service/cmd/",
-                      "/faturamento-service/internal/",
-                      "/faturamento-service/cmd/",
+                      "/estoque-service/src/",
+                      "/faturamento-service/src/",
                   )
                   if not any(root in filename for root in production_roots):
                       continue

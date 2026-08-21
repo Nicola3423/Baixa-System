@@ -15,8 +15,8 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\internal\Estoque.Application\Estoque.Application.csproj" />
-    <ProjectReference Include="..\..\internal\Estoque.Domain\Estoque.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Estoque.Application\Estoque.Application.csproj" />
+    <ProjectReference Include="..\..\src\Estoque.Domain\Estoque.Domain.csproj" />
   </ItemGroup>
 </Project>
 
