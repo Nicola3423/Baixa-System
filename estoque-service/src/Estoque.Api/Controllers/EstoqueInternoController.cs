@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DomainErrors = Estoque.Domain.Common.Errors;
 
-namespace Estoque.Api.Handlers;
+namespace Estoque.Api.Controllers;
 
 [ApiController]
 [Authorize(Policy = ServiceAuthSettings.BillingPolicy)]

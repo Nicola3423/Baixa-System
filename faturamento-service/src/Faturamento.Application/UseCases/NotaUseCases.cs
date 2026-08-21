@@ -1,5 +1,5 @@
 using Faturamento.Application.DTOs;
-using Faturamento.Application.Ports;
+using Faturamento.Application.Interfaces;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;
 using Faturamento.Domain.Enums;

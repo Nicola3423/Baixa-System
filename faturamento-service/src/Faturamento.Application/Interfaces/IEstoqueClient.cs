@@ -1,7 +1,7 @@
 using Faturamento.Application.DTOs;
 using Faturamento.Domain.Common;
 
-namespace Faturamento.Application.Ports;
+namespace Faturamento.Application.Interfaces;
 
 public interface IEstoqueClient
 {

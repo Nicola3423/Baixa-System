@@ -3,7 +3,7 @@ using Faturamento.Api.Configuration;
 using Faturamento.Api.Errors;
 using Faturamento.Api.Health;
 using Faturamento.Api.Middleware;
-using Faturamento.Application.Ports;
+using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Infrastructure.HttpClients;
 using Faturamento.Infrastructure.Persistence;

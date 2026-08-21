@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Faturamento.Application.DTOs;
-using Faturamento.Application.Ports;
+using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;

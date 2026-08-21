@@ -1,6 +1,6 @@
 using Faturamento.Api.Health;
 using Faturamento.Application.DTOs;
-using Faturamento.Application.Ports;
+using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;

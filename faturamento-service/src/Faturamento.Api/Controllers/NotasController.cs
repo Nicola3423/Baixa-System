@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DomainErrors = Faturamento.Domain.Common.Errors;
 
-namespace Faturamento.Api.Handlers;
+namespace Faturamento.Api.Controllers;
 
 [ApiController]
 [Authorize]

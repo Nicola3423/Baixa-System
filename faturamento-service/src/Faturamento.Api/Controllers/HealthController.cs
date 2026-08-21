@@ -3,7 +3,7 @@ using Faturamento.Api.Health;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
-namespace Faturamento.Api.Handlers;
+namespace Faturamento.Api.Controllers;
 
 [ApiController]
 [AllowAnonymous]

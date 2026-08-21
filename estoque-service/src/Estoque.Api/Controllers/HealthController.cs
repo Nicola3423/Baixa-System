@@ -3,7 +3,7 @@ using Estoque.Api.Health;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
-namespace Estoque.Api.Handlers;
+namespace Estoque.Api.Controllers;
 
 [ApiController]
 [AllowAnonymous]

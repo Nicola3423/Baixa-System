@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Faturamento.Application.DTOs;
-using Faturamento.Application.Ports;
+using Faturamento.Application.Interfaces;
 using Faturamento.Domain.Common;
 using Polly;
 using Polly.CircuitBreaker;

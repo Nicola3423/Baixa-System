@@ -1,7 +1,7 @@
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;
 
-namespace Faturamento.Application.Ports;
+namespace Faturamento.Application.Interfaces;
 
 public sealed record ImpressaoClaim(NotaFiscal NotaFiscal, bool Replayed);
 
