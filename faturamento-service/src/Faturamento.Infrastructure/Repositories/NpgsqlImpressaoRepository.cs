@@ -9,6 +9,11 @@ using NpgsqlTypes;
 
 namespace Faturamento.Infrastructure.Repositories;
 
+/// <summary>
+/// Repositório especializado para controle de concorrência e idempotência atômica de 2 fases.
+/// Utiliza ADO.NET (Npgsql) direto para controle fino de locks (FOR UPDATE), tratamento de estados
+/// de concorrência PostgreSQL (55P03, 40001, 40P01) e alta performance sem overhead do Change Tracker do EF.
+/// </summary>
 public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
 {
     private const int QueryTimeoutSeconds = 5;
