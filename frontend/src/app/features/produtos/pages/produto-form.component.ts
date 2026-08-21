@@ -17,33 +17,50 @@ import { ProdutosService } from '../services/produtos.service';
 @Component({
     imports: [ReactiveFormsModule, RouterLink, MatButtonModule, MatCardModule, MatFormFieldModule, MatInputModule, MatProgressSpinnerModule],
     template: `
-    <header class="page-header"><div><p class="eyebrow">Estoque</p><h1>{{ productId() ? 'Editar produto' : 'Novo produto' }}</h1></div></header>
+    <header class="page-header">
+      <div class="header-title-group">
+        <p class="eyebrow">Estoque / Cadastro</p>
+        <h1>{{ productId() ? 'Editar Produto' : 'Cadastrar Novo Produto' }}</h1>
+      </div>
+      <div class="header-actions">
+        <a mat-button routerLink="/produtos">← Voltar para Lista</a>
+      </div>
+    </header>
+
     <mat-card class="form-card">
       <form [formGroup]="form" (ngSubmit)="submit()">
-        <mat-form-field appearance="outline">
-          <mat-label>Código</mat-label>
-          <input matInput formControlName="codigo" maxlength="64" />
-          @if (form.controls.codigo.pending) { <mat-hint>Verificando disponibilidade…</mat-hint> }
-          @if (form.controls.codigo.hasError('codigoDuplicado')) { <mat-error>Este código já está em uso.</mat-error> }
-          @if (form.controls.codigo.hasError('validacaoIndisponivel')) { <mat-error>Não foi possível validar o código.</mat-error> }
-          @if (form.controls.codigo.hasError('required')) { <mat-error>Informe o código.</mat-error> }
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Código do Produto (SKU / Identificador)</mat-label>
+          <input matInput formControlName="codigo" maxlength="64" placeholder="Ex: PROD-001" />
+          @if (form.controls.codigo.pending) { <mat-hint>Verificando disponibilidade de código…</mat-hint> }
+          @if (form.controls.codigo.hasError('codigoDuplicado')) { <mat-error>Este código já está cadastrado no sistema.</mat-error> }
+          @if (form.controls.codigo.hasError('validacaoIndisponivel')) { <mat-error>Não foi possível verificar o código no servidor.</mat-error> }
+          @if (form.controls.codigo.hasError('required')) { <mat-error>O código é obrigatório.</mat-error> }
         </mat-form-field>
-        <mat-form-field appearance="outline">
-          <mat-label>Descrição</mat-label>
-          <input matInput formControlName="descricao" maxlength="255" />
-          @if (form.controls.descricao.hasError('required')) { <mat-error>Informe a descrição.</mat-error> }
+
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Descrição do Produto</mat-label>
+          <input matInput formControlName="descricao" maxlength="255" placeholder="Ex: Parafuso Sextavado Aço Inox 8mm" />
+          @if (form.controls.descricao.hasError('required')) { <mat-error>A descrição é obrigatória.</mat-error> }
         </mat-form-field>
-        <mat-form-field appearance="outline">
-          <mat-label>Saldo inicial</mat-label>
+
+        <mat-form-field appearance="outline" class="full-width">
+          <mat-label>Saldo em Estoque</mat-label>
           <input matInput type="number" min="0" step="1" formControlName="saldo" />
-          @if (form.controls.saldo.hasError('min')) { <mat-error>O saldo deve ser maior ou igual a zero.</mat-error> }
-          @if (productId()) { <mat-hint>O saldo é alterado somente pelas operações de estoque.</mat-hint> }
+          @if (form.controls.saldo.hasError('min')) { <mat-error>O saldo deve ser zero ou positivo.</mat-error> }
+          @if (productId()) { <mat-hint>O saldo só é debitado automaticamente ao emitir/imprimir notas fiscais.</mat-hint> }
         </mat-form-field>
-        @if (errorMessage()) { <div class="error-panel" role="alert">{{ errorMessage() }}</div> }
+
+        @if (errorMessage()) {
+          <div class="error-panel" role="alert">
+            <span>⚠️ {{ errorMessage() }}</span>
+          </div>
+        }
+
         <div class="form-actions">
           <a mat-button routerLink="/produtos">Cancelar</a>
-          <button mat-flat-button color="primary" type="submit" [disabled]="saving() || form.pending">
-            @if (saving()) { <mat-spinner diameter="20" /> } @else { Salvar }
+          <button mat-flat-button class="btn-primary" type="submit" [disabled]="saving() || form.pending">
+            @if (saving()) { <mat-spinner diameter="20" /> } @else { Salvar Produto }
           </button>
         </div>
       </form>
@@ -68,7 +85,6 @@ export class ProdutoFormComponent implements OnInit, OnDestroy {
   private readonly destroyRef = inject(DestroyRef);
   private version = 1;
 
-  // OnInit lê a rota e usa switchMap para trocar com segurança entre criação e fetch de edição.
   ngOnInit(): void {
     this.route.paramMap.pipe(
       map((params) => params.get('id')),
@@ -86,7 +102,6 @@ export class ProdutoFormComponent implements OnInit, OnDestroy {
     ).subscribe((produto) => produto && this.populate(produto));
   }
 
-  // OnDestroy cancela fetch e submit pendentes por takeUntilDestroyed, evitando subscriptions órfãs.
   ngOnDestroy(): void {
     this.form.disable({ emitEvent: false });
   }
