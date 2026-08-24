@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM node:20.19-alpine AS dependencies
+FROM node:26.7-alpine AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -17,7 +17,7 @@ ARG ANGULAR_CONFIGURATION=production
 COPY . .
 RUN npm run build -- --configuration "${ANGULAR_CONFIGURATION}"
 
-FROM nginx:1.27-alpine AS production
+FROM nginx:1.31-alpine AS production
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY --from=build --chown=nginx:nginx /app/dist/frontend/browser/ /usr/share/nginx/html/
 USER nginx
