@@ -190,7 +190,7 @@ Os exemplos abaixo são executados por `EfNotaRepository` e `EfProdutoRepository
 1. Lookup read-only por chave, sem custo de tracking:
 
 ```csharp
-var row = await db.NotasFiscais
+var linha = await db.NotasFiscais
     .AsNoTracking()
     .SingleOrDefaultAsync(nota => nota.Id == id, cancellationToken);
 ```
@@ -200,13 +200,13 @@ var row = await db.NotasFiscais
 2. Paginação keyset pelo número imutável e único:
 
 ```csharp
-var query = db.NotasFiscais.AsNoTracking();
-if (beforeNumero.HasValue)
-    query = query.Where(nota => nota.Numero < beforeNumero.Value);
+var consulta = db.NotasFiscais.AsNoTracking();
+if (antesDoNumero.HasValue)
+    consulta = consulta.Where(nota => nota.Numero < antesDoNumero.Value);
 
-var rows = await query
+var linhas = await consulta
     .OrderByDescending(nota => nota.Numero)
-    .Take(limit)
+    .Take(quantidade)
     .ToArrayAsync(cancellationToken);
 ```
 
@@ -215,14 +215,14 @@ O predicado usa o índice de `numero` e evita o descarte crescente de linhas de 
 3. Carregamento set-based de itens da página, sem N+1:
 
 ```csharp
-var itemRows = await db.ItensNotaFiscal
+var linhasItens = await db.ItensNotaFiscal
     .AsNoTracking()
-    .Where(item => invoiceIds.Contains(item.NotaFiscalId))
+    .Where(item => idsNotas.Contains(item.NotaFiscalId))
     .OrderBy(item => item.NotaFiscalId)
     .ThenBy(item => item.Id)
     .ToArrayAsync(cancellationToken);
 
-var byInvoice = itemRows.ToLookup(item => item.NotaFiscalId);
+var porNota = linhasItens.ToLookup(item => item.NotaFiscalId);
 ```
 
 A listagem sempre faz duas queries independentemente de N: uma para a página de notas e outra `WHERE ... IN (...)` para todos os itens. Isso elimina N+1 e evita a multiplicação/cartesian explosion de um `Include` com coleção.
@@ -252,27 +252,27 @@ O teto é por processo: `5 × serviços × réplicas`. Duas APIs com uma réplic
 
 ## Tratamento de erros RFC 7807
 
-Erros esperados são `Result`/`Result<T>` com `ErrorType`; Domain/Application não conhecem HTTP e exceptions não são usadas como fluxo normal. O controller transforma o valor na borda:
+Erros esperados são `Resultado`/`Resultado<T>` com `TipoErro`; Domain/Application não conhecem HTTP e exceptions não são usadas como fluxo normal. O controller transforma o valor na borda:
 
 ```csharp
-var result = await useCases.GetByIdAsync(id, cancellationToken);
-return result.IsSuccess
-    ? Ok(result.Value)
-    : ApiProblemDetails.FromError(HttpContext, result.Error);
+var resultado = await casosUso.ObterPorIdAsync(id, cancellationToken);
+return resultado.EhSucesso
+    ? Ok(resultado.Valor)
+    : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
 ```
 
 O adaptador cria Problem Details uniforme:
 
 ```csharp
-var problem = new ProblemDetails {
-    Type = $"urn:problem:faturamento:{errorCode.Replace('.', ':')}",
-    Title = title,
+var problema = new ProblemDetails {
+    Type = $"urn:problem:faturamento:{codigoErro.Replace('.', ':')}",
+    Title = titulo,
     Status = status,
-    Detail = detail,
+    Detail = detalhe,
     Instance = httpContext.Request.Path
 };
-problem.Extensions["errorCode"] = errorCode;
-problem.Extensions["correlationId"] = httpContext.TraceIdentifier;
+problema.Extensions["errorCode"] = codigoErro;
+problema.Extensions["correlationId"] = httpContext.TraceIdentifier;
 ```
 
 | Categoria | HTTP | Exemplo |
@@ -372,7 +372,7 @@ Produtos nunca recebem `DELETE` físico pela API: `deleted_at` é preenchido e t
 4. chama estoque fora da transação;
 5. fecha a nota e salva a resposta em nova transação curta.
 
-Chave concluída retorna o resultado salvo e `Idempotency-Replayed: true`; mesma chave com outro request retorna `409`; claim `PROCESSING` com lease ativo retorna conflito. Na repetição da impressão, `TryClaim` reclama lease vencido ou explicitamente liberado e a chave downstream determinística consulta o resultado no estoque, reconciliando a nota sem novo débito. Update/delete não fazem essa transição, pois não conseguem provar se houve commit remoto. Apenas falha de negócio inequivocamente confirmada vira `FAILED`; falha de transporte continua `PROCESSING`.
+Chave concluída retorna o resultado salvo e `Idempotency-Replayed: true`; mesma chave com outro request retorna `409`; claim `PROCESSING` com lease ativo retorna conflito. Na repetição da impressão, `TentarReservarAsync` reclama lease vencido ou explicitamente liberado e a chave downstream determinística consulta o resultado no estoque, reconciliando a nota sem novo débito. Update/delete não fazem essa transição, pois não conseguem provar se houve commit remoto. Apenas falha de negócio inequivocamente confirmada vira `FAILED`; falha de transporte continua `PROCESSING`.
 
 ### Estoque e janela distribuída
 
@@ -486,7 +486,7 @@ O rate limit usa memória local do worker/instância. Com múltiplas réplicas d
 - build das imagens estoque, faturamento, frontend e gateway com cache GHA;
 - Trivy de filesystem e imagens, SARIF para GitHub Security e gate bloqueante para HIGH/CRITICAL.
 
-Na validação local final, o frontend passou lint, audit completo/produção sem vulnerabilidades, `63/63` testes e cobertura global sobre 20 fontes runtime: statements `99,70%` (`338/339`), branches `96,32%` (`131/136`), funções `100%` (`129/129`) e linhas `99,67%` (`305/306`). Os builds Angular `production`, `staging` e `docker` passaram. No backend, builds Release sem warnings e `142/142` testes passaram (`69` estoque e `73` faturamento), incluindo `24` cenários PostgreSQL reais na validação do schema; o único probe Redis local foi pulado porque o daemon Docker estava indisponível, enquanto o CI fornece Redis 7 nativo. A cobertura combinada das linhas de produção foi `81,22%` (`3252/4004`). Após a conversão, o `dotnet-ef` descobriu 13/20 migrations, gerou os scripts e confirmou os dois model snapshots sem mudanças pendentes; o CI versionado executa `up` duas vezes, rollback completo e novo `up` no PostgreSQL 16. Isso evidencia execução local e controles versionados, não um check remoto verde.
+Na validação local final, o frontend passou lint, audit completo/produção sem vulnerabilidades, `70/70` testes e cobertura global: statements `98,06%` (`456/465`), branches `90,57%` (`173/191`), funções `100%` (`165/165`) e linhas `97,88%` (`416/425`). Os builds Angular `production`, `staging` e `docker` passaram sem incluir segredo/banner de desenvolvimento nos bundles publicados. No backend, builds Release sem warnings e `142/142` testes passaram (`69` estoque e `73` faturamento), incluindo `24` cenários PostgreSQL reais na validação do schema; o único probe Redis local foi pulado porque o daemon Docker estava indisponível, enquanto o CI fornece Redis 7 nativo. A cobertura combinada das linhas de produção foi `81,22%` (`3252/4004`). Após a conversão, o `dotnet-ef` descobriu 13/20 migrations, gerou os scripts e confirmou os dois model snapshots sem mudanças pendentes; o CI versionado executa `up` duas vezes, rollback completo e novo `up` no PostgreSQL 16. Isso evidencia execução local e controles versionados, não um check remoto verde.
 
 `security-weekly.yml` repete varredura de repositório/imagens toda segunda-feira. Dependabot atualiza npm, NuGet, Docker e Actions; `CODEOWNERS` define os responsáveis iniciais. Branch protection/review obrigatório precisa ser ativado no GitHub e não é garantido apenas pelo arquivo.
 
@@ -498,7 +498,7 @@ Na validação local final, o frontend passou lint, audit completo/produção se
 estoque → /ready → faturamento → /ready → gateway → /health → Vercel → smoke
 ```
 
-`cd-staging.yml` dispara automaticamente depois do CI verde em `main` e mantém a ordem equivalente, usando os três `fly.staging.toml` e um projeto Vercel estável compilado com `ANGULAR_CONFIGURATION=staging`. Seu grupo de concorrência cancela deploy antigo; o de produção não cancela uma entrega iniciada. Protection rules do environment `production` podem exigir uma aprovação adicional além do disparo manual.
+`cd-staging.yml` é acionado manualmente via `workflow_dispatch` e mantém a ordem equivalente, usando os três `fly.staging.toml` e um projeto Vercel estável compilado com `ANGULAR_CONFIGURATION=staging`. Seu grupo de concorrência cancela deploy antigo; o de produção não cancela uma entrega iniciada. Protection rules dos environments podem exigir aprovação adicional além do disparo manual.
 
 Os workflows fixam `superfly/flyctl-actions/setup-flyctl@1.6` e `flyctl 0.4.76`, evitando mudança silenciosa da ferramenta entre execuções. Antes de cada backend, validam e fazem stage das strings pooled/diretas, Redis, segredo JWT e dois tokens S2S: `*_DATABASE_URL` de runtime mapeiam para `ConnectionStrings__Postgres`; as URLs de migration mantêm `*_MIGRATION_DATABASE_URL`; Redis vira `Redis__ConnectionString`; o token faturamento→estoque vira `ServiceAuth__BillingToken` ou `Services__EstoqueServiceToken`; e o segredo gateway→APIs mantém o nome `GATEWAY_SERVICE_TOKEN` nos três apps. Produção usa secrets sem prefixo, variables com nomes das apps e overrides opcionais de health. Staging usa `STAGING_GATEWAY_SERVICE_TOKEN` e o restante do conjunto separado `STAGING_*`, além de `VERCEL_STAGING_PROJECT_ID`, evitando compartilhar banco/token com produção.
 
@@ -543,7 +543,7 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 | Sem 2PC | menor complexidade e compatibilidade com serviços gerenciados | janela estoque commitado/nota aberta | chave downstream determinística e operação retomável |
 | Redis opcional | falha do cache não derruba negócio | sem ganho de cache nesta versão | PostgreSQL como source of truth; introduzir cache só com métrica |
 | Pool máximo 5 | respeita o orçamento de conexões Neon | fila sob pico | backpressure/timeouts e cálculo por réplica |
-| Angular 20 em vez do scaffold 17 | elimina findings altos e permanece dentro de 17+ | salto de majors e Node mínimo 20.19 | migração incremental, pins exatos, 63 testes, lint/audit e três builds |
+| Angular 20 em vez do scaffold 17 | elimina findings altos e permanece dentro de 17+ | salto de majors e Node mínimo 20.19 | migração incremental, pins exatos, 70 testes, lint/audit e três builds |
 | Angular signals + RxJS | UI simples e async cancelável | dois modelos reativos | signals locais, Observables apenas em fronteiras async |
 | Angular Material | acessibilidade e velocidade | bundle/visual genérico | imports seletivos, lazy loading e tema |
 | JWT HS256 | simples e stateless | segredo compartilhado e revogação difícil | issuer/audience/algoritmo estritos; IdP/JWKS em produção |

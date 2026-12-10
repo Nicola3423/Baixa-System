@@ -77,7 +77,8 @@ O `docker-compose.override.yml` é carregado automaticamente e seleciona o targe
                          │ soft dependency│
                          └───────────────┘
 
-GitHub Actions: CI verde em main → staging automático + smoke
+GitHub Actions: CI verde em main (ci.yml)
+                staging sob demanda (workflow_dispatch em cd-staging.yml) + smoke
                 promoção manual (SHA + DEPLOY) → produção na ordem:
                 estoque + /ready → faturamento + /ready
                 → gateway + /health → Vercel + smoke test
@@ -104,7 +105,7 @@ Os serviços são stateless quanto a sessão e estado de negócio. Idempotência
 
 O frontend nasceu no scaffold Angular 17, mas foi atualizado porque a árvore antiga apresentava 10 vulnerabilidades `HIGH` sem correção segura dentro daquela major; o requisito aceita Angular 17+. A versão final fixa Angular `20.3.28`, CLI/build `20.3.34`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` em flat config e TypeScript `5.9.3`. A auditoria completa e a de dependências de produção retornam zero vulnerabilidades.
 
-Validação frontend final: lint aprovado, `63/63` testes, cobertura global sobre 20 fontes runtime de `99,67%` em linhas, `96,32%` em branches, `100%` em funções e builds `production`, `staging` e `docker` aprovados. Esses são resultados locais; não significam que um workflow remoto ou deploy tenha sido executado.
+Validação frontend final: lint aprovado, `70/70` testes, cobertura global de `97,88%` em linhas (`416/425`), `90,57%` em branches (`173/191`), `100%` em funções (`165/165`) e builds `production`, `staging` e `docker` aprovados (sem segredo/banner de desenvolvimento nos bundles publicados). Esses são resultados locais; não significam que um workflow remoto ou deploy tenha sido executado.
 
 Validação backend: builds Release sem warnings e `142/142` testes aprovados (`69` estoque e `73` faturamento), incluindo `24` cenários PostgreSQL reais na validação do schema; somente o probe Redis local ficou condicionado porque o daemon Docker estava desligado. A cobertura combinada das linhas de produção ficou em `81,22%` (`3252/4004`), acima do gate de 80%. Após a conversão, o `dotnet-ef` descobriu os `13` migrations de estoque e `20` de faturamento, gerou os scripts e confirmou ambos os model snapshots sem mudanças pendentes. O CI executa `up` idempotente, rollback completo e novo `up` em PostgreSQL 16.
 
@@ -248,12 +249,13 @@ Se o processo cair depois de o estoque confirmar, mas antes de o faturamento con
 
 | Rota | Proteção | Tela |
 |---|---:|---|
-| `/login` | Pública | Entrada do JWT do IdP ou do gerador de desenvolvimento |
-| `/produtos` | `AuthGuard` | Listagem keyset com infinite scroll |
+| `/login` | Pública | Entrada do JWT do IdP (em `development`, botão opcional assina HS256 via Web Crypto para o segredo padrão do Compose; removido nos builds `docker`/`staging`/`production`) |
+| `/produtos` | `AuthGuard` | Listagem keyset com infinite scroll, edição e soft delete com `expectedVersion` |
 | `/produtos/novo` | `AuthGuard` | Cadastro com formulário reativo e validação assíncrona de código |
 | `/produtos/{id}/editar` | `AuthGuard` | Edição com `expectedVersion` |
-| `/notas` | `AuthGuard` | Listagem keyset, badges e impressão idempotente |
+| `/notas` | `AuthGuard` | Listagem keyset, badges, visualização de itens, exclusão de nota `ABERTA` e impressão idempotente |
 | `/notas/nova` | `AuthGuard` | Emissão de múltiplos itens com `FormArray` |
+| `/notas/{id}/editar` | `AuthGuard` | Edição de itens de nota `ABERTA` com proteção contra alteração de notas fechadas |
 
 ## Resiliência da impressão
 
@@ -338,11 +340,11 @@ A nota passa a `FECHADA` e o saldo é debitado uma única vez. Uma nova repetiç
 
 - `ci.yml`: lint/format .NET e Angular, testes unitários e de integração com PostgreSQL/Redis, gates de cobertura de 80%, build das quatro imagens e Trivy bloqueante com SARIF;
 - `security-weekly.yml`: varredura semanal do repositório e das imagens;
-- `cd-staging.yml`: após CI verde em `main`, deploy automático e ordenado dos três componentes Fly de staging e do projeto Vercel staging, compilado com o environment Angular `staging`;
+- `cd-staging.yml`: acionado manualmente via `workflow_dispatch`, executa o deploy ordenado dos três componentes Fly de staging e do projeto Vercel staging, compilado com o environment Angular `staging`;
 - `cd-prod.yml`: promoção manual de um SHA de `main` que já possui CI verde; exige digitar `DEPLOY` e executa estoque → faturamento → gateway → Vercel; a action de setup está fixada em `setup-flyctl@1.6` e o CLI em `0.4.76` para reprodutibilidade;
 - Dependabot semanal para npm, NuGet, Docker e GitHub Actions; `CODEOWNERS` define revisão por área.
 
-Os workflows referenciam os environments GitHub `staging` e `production`. Nos dois, o smoke do gateway usa JWT efêmero para consultar `/api/produtos` e `/api/notas`, confirma a devolução do mesmo `X-Correlation-ID` e valida preflight/origem CORS antes de publicar a SPA; health/readiness e frontend também são verificados. Em produção, o CD testa tanto a URL devolvida pela action Vercel quanto o host canônico e exige uma CSP que autorize o gateway de produção. Staging cancela um deploy anterior quando chega outro commit; produção não o cancela. O disparo de produção já é manual no YAML e as protection rules do environment podem exigir uma segunda aprovação humana.
+Os workflows referenciam os environments GitHub `staging` e `production`. Nos dois, o smoke do gateway usa JWT efêmero para consultar `/api/produtos` e `/api/notas`, confirma a devolução do mesmo `X-Correlation-ID` e valida preflight/origem CORS antes de publicar a SPA; health/readiness e frontend também são verificados. Em produção, o CD testa tanto a URL devolvida pela action Vercel quanto o host canônico e exige uma CSP que autorize o gateway de produção. Staging cancela um deploy anterior quando uma nova execução é disparada; produção não o cancela. Ambos os workflows de CD usam disparo manual (`workflow_dispatch`) no YAML e as protection rules do environment podem exigir aprovação humana adicional.
 
 ## Cloud e produção
 
