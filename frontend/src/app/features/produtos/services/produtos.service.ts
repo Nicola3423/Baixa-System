@@ -34,6 +34,11 @@ export class ProdutosService {
     return this.http.put<Produto>(`${this.url}/${id}`, request);
   }
 
+  delete(id: string, expectedVersion: number): Observable<void> {
+    const params = new HttpParams().set('expectedVersion', expectedVersion);
+    return this.http.delete<void>(`${this.url}/${id}`, { params });
+  }
+
   codeExists(code: string, ignoredId?: string): Observable<boolean> {
     const expected = code.trim().toLocaleUpperCase('pt-BR');
     return this.list(null, 100).pipe(

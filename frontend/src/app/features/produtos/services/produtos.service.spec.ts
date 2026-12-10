@@ -60,6 +60,14 @@ describe('ProdutosService', () => {
     expect(put.request.method).toBe('PUT');
     expect(put.request.body).toEqual(update);
     put.flush(product);
+
+    let deleted = false;
+    service.delete(product.id, 2).subscribe(() => deleted = true);
+    const del = http.expectOne((request) => request.url === `${baseUrl}/${product.id}`);
+    expect(del.request.method).toBe('DELETE');
+    expect(del.request.params.get('expectedVersion')).toBe('2');
+    del.flush(null);
+    expect(deleted).toBeTrue();
   });
 
   it('procura código em todas as páginas e respeita o id ignorado', () => {

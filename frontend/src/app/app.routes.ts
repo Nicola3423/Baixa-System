@@ -32,6 +32,10 @@ export const routes: Routes = [
         path: 'notas/nova',
         loadComponent: () => import('./features/notas/pages/nota-form.component').then((m) => m.NotaFormComponent),
       },
+      {
+        path: 'notas/:id/editar',
+        loadComponent: () => import('./features/notas/pages/nota-form.component').then((m) => m.NotaFormComponent),
+      },
     ],
   },
   { path: '**', redirectTo: '' },

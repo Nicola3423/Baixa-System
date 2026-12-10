@@ -1,5 +1,6 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -21,15 +22,18 @@ describe('ProdutoListComponent', () => {
   let fixture: ComponentFixture<ProdutoListComponent>;
   let component: ProdutoListComponent;
   let service: jasmine.SpyObj<ProdutosService>;
+  let snackBar: jasmine.SpyObj<MatSnackBar>;
 
   beforeEach(async () => {
-    service = jasmine.createSpyObj<ProdutosService>('ProdutosService', ['list']);
+    service = jasmine.createSpyObj<ProdutosService>('ProdutosService', ['list', 'delete']);
+    snackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     await TestBed.configureTestingModule({
       imports: [ProdutoListComponent],
       providers: [
         provideRouter([]),
         provideNoopAnimations(),
         { provide: ProdutosService, useValue: service },
+        { provide: MatSnackBar, useValue: snackBar },
       ],
     }).compileComponents();
   });
@@ -91,6 +95,45 @@ describe('ProdutoListComponent', () => {
     createComponent();
 
     expect(() => fixture.destroy()).not.toThrow();
+  });
+
+  it('permite solicitar, cancelar e confirmar exclusão de produto com optimistic lock', () => {
+    service.list.and.returnValue(of({ items: [product], nextCursor: null, hasMore: false }));
+    service.delete.and.returnValue(of(void 0));
+    createComponent();
+
+    component.requestDelete(product.id);
+    expect(component.confirmDeleteId()).toBe(product.id);
+
+    component.cancelDelete();
+    expect(component.confirmDeleteId()).toBeNull();
+
+    component.requestDelete(product.id);
+    component.confirmDelete(product);
+
+    expect(service.delete).toHaveBeenCalledWith(product.id, product.version);
+    expect(component.products()).toEqual([]);
+    expect(component.confirmDeleteId()).toBeNull();
+    expect(component.deletingId()).toBeNull();
+    expect(snackBar.open).toHaveBeenCalled();
+  });
+
+  it('exibe erro funcional ao excluir produto e delega 503 ao interceptor', () => {
+    service.list.and.returnValue(of({ items: [product], nextCursor: null, hasMore: false }));
+    service.delete.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 409,
+      error: { detail: 'Versão desatualizada.' },
+    })));
+    createComponent();
+
+    component.confirmDelete(product);
+    expect(snackBar.open).toHaveBeenCalledWith('Versão desatualizada.', 'Fechar', { duration: 6000 });
+    expect(component.products()).toEqual([product]);
+
+    snackBar.open.calls.reset();
+    service.delete.and.returnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
+    component.confirmDelete(product);
+    expect(snackBar.open).not.toHaveBeenCalled();
   });
 
   function createComponent(): void {

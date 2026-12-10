@@ -31,6 +31,8 @@ export interface CreateNotaRequest {
   }>;
 }
 
+export type UpdateNotaRequest = CreateNotaRequest;
+
 export interface ImprimirNotaResponse {
   id: string;
   numero: number;

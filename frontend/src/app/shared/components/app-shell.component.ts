@@ -17,12 +17,8 @@ import { AuthService } from '../../core/auth/auth.service';
       </div>
 
       <nav class="nav-links" aria-label="Navegação principal">
-        <a class="nav-link" routerLink="/produtos" routerLinkActive="active">
-          <span>📦 Produtos</span>
-        </a>
-        <a class="nav-link" routerLink="/notas" routerLinkActive="active">
-          <span>📄 Notas Fiscais</span>
-        </a>
+        <a class="nav-link" routerLink="/produtos" routerLinkActive="active">Produtos</a>
+        <a class="nav-link" routerLink="/notas" routerLinkActive="active">Notas fiscais</a>
       </nav>
 
       <span class="spacer"></span>

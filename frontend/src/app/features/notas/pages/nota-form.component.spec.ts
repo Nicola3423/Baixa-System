@@ -2,7 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { provideRouter, Router } from '@angular/router';
+import { ActivatedRoute, provideRouter, Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { Produto } from '../../produtos/models/produto';
 import { ProdutosService } from '../../produtos/services/produtos.service';
@@ -37,10 +37,12 @@ describe('NotaFormComponent', () => {
   let notas: jasmine.SpyObj<NotasService>;
   let snackBar: jasmine.SpyObj<MatSnackBar>;
   let router: Router;
+  let routeId: string | null;
 
   beforeEach(async () => {
+    routeId = null;
     produtos = jasmine.createSpyObj<ProdutosService>('ProdutosService', ['list']);
-    notas = jasmine.createSpyObj<NotasService>('NotasService', ['create']);
+    notas = jasmine.createSpyObj<NotasService>('NotasService', ['create', 'getById', 'update']);
     snackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
     produtos.list.and.returnValue(of({ items: [product], nextCursor: null, hasMore: false }));
 
@@ -52,6 +54,16 @@ describe('NotaFormComponent', () => {
         { provide: ProdutosService, useValue: produtos },
         { provide: NotasService, useValue: notas },
         { provide: MatSnackBar, useValue: snackBar },
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            snapshot: {
+              paramMap: {
+                get: (key: string) => key === 'id' ? routeId : null,
+              },
+            },
+          },
+        },
       ],
     }).compileComponents();
 
@@ -162,5 +174,57 @@ describe('NotaFormComponent', () => {
     expect(snackBar.open).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith(['/notas']);
     expect(component.saving()).toBeFalse();
+  });
+
+  it('carrega nota aberta em modo de edição e atualiza os itens', () => {
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    const existingNote: NotaFiscal = {
+      ...createdNote,
+      itens: [{
+        id: 'item-1',
+        produtoId: product.id,
+        produtoCodigo: product.codigo,
+        produtoDescricao: product.descricao,
+        quantidade: 2,
+      }],
+    };
+    routeId = existingNote.id;
+    notas.getById.and.returnValue(of(existingNote));
+    notas.update.and.returnValue(of(existingNote));
+
+    component.ngOnInit();
+
+    expect(component.noteId()).toBe(existingNote.id);
+    expect(component.noteNumber()).toBe(existingNote.numero);
+    expect(component.items.length).toBe(1);
+    expect(component.items.at(0).value).toEqual({ produtoId: product.id, quantidade: 2 });
+    expect(component.totalQuantity()).toBe(2);
+
+    component.items.at(0).controls.quantidade.setValue(5);
+    component.submit();
+
+    expect(notas.update).toHaveBeenCalledWith(existingNote.id, {
+      itens: [{ produtoId: product.id, quantidade: 5 }],
+    });
+    expect(navigate).toHaveBeenCalledWith(['/notas']);
+  });
+
+  it('bloqueia edição quando a nota já está fechada e trata falha ao carregar nota', () => {
+    routeId = createdNote.id;
+    notas.getById.and.returnValue(of({ ...createdNote, status: 'FECHADA' }));
+
+    component.ngOnInit();
+
+    expect(component.readOnlyClosed()).toBeTrue();
+    expect(component.errorMessage()).toBe('Somente notas abertas podem ser editadas.');
+    component.submit();
+    expect(notas.update).not.toHaveBeenCalled();
+
+    notas.getById.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 404,
+      error: { detail: 'Nota não encontrada.' },
+    })));
+    component.ngOnInit();
+    expect(component.errorMessage()).toBe('Nota não encontrada.');
   });
 });

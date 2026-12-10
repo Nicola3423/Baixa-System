@@ -57,7 +57,7 @@ describe('NotaListComponent', () => {
     Object.defineProperty(window, 'IntersectionObserver', { configurable: true, writable: true, value: IntersectionObserverStub });
     spyOn(window, 'requestAnimationFrame').and.returnValue(99);
     spyOn(window, 'cancelAnimationFrame');
-    notas = jasmine.createSpyObj<NotasService>('NotasService', ['list', 'print']);
+    notas = jasmine.createSpyObj<NotasService>('NotasService', ['list', 'print', 'delete']);
     snackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
 
     await TestBed.configureTestingModule({
@@ -195,6 +195,67 @@ describe('NotaListComponent', () => {
     notas.list.and.returnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
     createComponent();
     expect(component.errorMessage()).toBeNull();
+  });
+
+  it('expande e recolhe os detalhes dos itens da nota', () => {
+    const noteWithItems: NotaFiscal = {
+      ...openNote,
+      itens: [{
+        id: 'item-1',
+        produtoId: 'product-1',
+        produtoCodigo: 'SKU-01',
+        produtoDescricao: 'Parafuso Inox',
+        quantidade: 4,
+      }],
+    };
+    notas.list.and.returnValue(of({ items: [noteWithItems], nextCursor: null, hasMore: false }));
+    createComponent();
+
+    component.toggleDetails(noteWithItems.id);
+    fixture.detectChanges();
+    expect(component.expandedNoteId()).toBe(noteWithItems.id);
+    expect(fixture.nativeElement.textContent).toContain('SKU-01');
+    expect(fixture.nativeElement.textContent).toContain('Parafuso Inox');
+
+    component.toggleDetails(noteWithItems.id);
+    expect(component.expandedNoteId()).toBeNull();
+  });
+
+  it('permite excluir nota aberta, bloqueia nota fechada e delega 503 ao interceptor', () => {
+    notas.list.and.returnValue(of({ items: [openNote], nextCursor: null, hasMore: false }));
+    notas.delete.and.returnValue(of(void 0));
+    createComponent();
+
+    component.confirmDelete({ ...openNote, status: 'FECHADA' });
+    expect(notas.delete).not.toHaveBeenCalled();
+    expect(snackBar.open).toHaveBeenCalled();
+
+    snackBar.open.calls.reset();
+    component.requestDelete(openNote.id);
+    expect(component.confirmDeleteId()).toBe(openNote.id);
+    component.cancelDelete();
+    expect(component.confirmDeleteId()).toBeNull();
+
+    component.toggleDetails(openNote.id);
+    component.requestDelete(openNote.id);
+    component.confirmDelete(openNote);
+
+    expect(notas.delete).toHaveBeenCalledWith(openNote.id);
+    expect(component.notes()).toEqual([]);
+    expect(component.expandedNoteId()).toBeNull();
+
+    snackBar.open.calls.reset();
+    notas.delete.and.returnValue(throwError(() => new HttpErrorResponse({
+      status: 409,
+      error: { detail: 'Impressão em andamento.' },
+    })));
+    component.confirmDelete(openNote);
+    expect(snackBar.open).toHaveBeenCalledWith('Impressão em andamento.', 'Fechar', { duration: 6000 });
+
+    snackBar.open.calls.reset();
+    notas.delete.and.returnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
+    component.confirmDelete(openNote);
+    expect(snackBar.open).not.toHaveBeenCalled();
   });
 
   function createComponent(): void {

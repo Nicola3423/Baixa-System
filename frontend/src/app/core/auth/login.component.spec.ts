@@ -87,4 +87,31 @@ describe('LoginComponent', () => {
 
     expect(navigateByUrl).toHaveBeenCalledWith('/produtos');
   });
+
+  it('gera um JWT HS256 realmente assinado em desenvolvimento', async () => {
+    expect(component.devTokenAvailable).toBeTrue();
+
+    await component.fillDevToken();
+
+    const jwt = component.token.value;
+    const parts = jwt.split('.');
+    expect(parts.length).toBe(3);
+    expect(parts[2]).not.toBe('dev-local-signature-preview');
+    expect(parts[2].length).toBeGreaterThanOrEqual(40);
+
+    const header = JSON.parse(atob(parts[0].replace(/-/g, '+').replace(/_/g, '/'))) as { alg: string; typ: string };
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))) as {
+      iss: string;
+      aud: string;
+      sub: string;
+      exp: number;
+    };
+    expect(header).toEqual({ alg: 'HS256', typ: 'JWT' });
+    expect(payload.iss).toBe('korpo-auth');
+    expect(payload.aud).toBe('korpo-services');
+    expect(payload.sub).toBe('local-development-user');
+    expect(payload.exp * 1000).toBeGreaterThan(Date.now());
+    expect(component.invalidToken()).toBeFalse();
+    expect(component.devTokenError()).toBeNull();
+  });
 });

@@ -3,7 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, retry } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 import { exponentialRetryDelay } from '../../../core/services/retry';
-import { CreateNotaRequest, ImprimirNotaResponse, NotaFiscal, NotaPage } from '../models/nota';
+import { CreateNotaRequest, ImprimirNotaResponse, NotaFiscal, NotaPage, UpdateNotaRequest } from '../models/nota';
 
 @Injectable({ providedIn: 'root' })
 export class NotasService {
@@ -20,8 +20,22 @@ export class NotasService {
     );
   }
 
+  getById(id: string): Observable<NotaFiscal> {
+    return this.http.get<NotaFiscal>(`${this.url}/${id}`).pipe(
+      retry({ count: 3, delay: exponentialRetryDelay }),
+    );
+  }
+
   create(request: CreateNotaRequest): Observable<NotaFiscal> {
     return this.http.post<NotaFiscal>(this.url, request);
+  }
+
+  update(id: string, request: UpdateNotaRequest): Observable<NotaFiscal> {
+    return this.http.put<NotaFiscal>(`${this.url}/${id}`, request);
+  }
+
+  delete(id: string): Observable<void> {
+    return this.http.delete<void>(`${this.url}/${id}`);
   }
 
   print(id: string, idempotencyKey: string): Observable<ImprimirNotaResponse> {

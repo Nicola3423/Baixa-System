@@ -14,6 +14,7 @@ describe('application routes', () => {
       'produtos/:id/editar',
       'notas',
       'notas/nova',
+      'notas/:id/editar',
     ]);
     expect(routes.at(-1)?.path).toBe('**');
   });
@@ -36,6 +37,7 @@ describe('application routes', () => {
       'ProdutoFormComponent',
       'ProdutoFormComponent',
       'NotaListComponent',
+      'NotaFormComponent',
       'NotaFormComponent',
     ]);
   });
