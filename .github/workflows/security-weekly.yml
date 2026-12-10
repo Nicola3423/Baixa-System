@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Generate SARIF
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -40,7 +40,7 @@ jobs:
           sarif_file: trivy-weekly-repository.sarif
           category: trivy-weekly-repository
       - name: Enforce security gate
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -95,7 +95,7 @@ jobs:
         if: matrix.service == 'frontend'
         run: docker run --rm korpo/frontend:security-scan nginx -t -c /etc/nginx/nginx.conf
       - name: Generate image SARIF
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:security-scan
@@ -111,7 +111,7 @@ jobs:
           sarif_file: trivy-weekly-${{ matrix.service }}.sarif
           category: trivy-weekly-image-${{ matrix.service }}
       - name: Enforce image security gate
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:security-scan

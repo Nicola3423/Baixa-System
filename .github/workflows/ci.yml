@@ -352,7 +352,7 @@ jobs:
         run: docker run --rm korpo/frontend:ci nginx -t -c /etc/nginx/nginx.conf
 
       - name: Generate image SARIF report
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:ci
@@ -370,7 +370,7 @@ jobs:
           category: trivy-image-${{ matrix.service }}
 
       - name: Block critical and high image vulnerabilities
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: korpo/${{ matrix.service }}:ci
@@ -397,7 +397,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Generate repository SARIF report
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -416,7 +416,7 @@ jobs:
           category: trivy-filesystem
 
       - name: Block critical and high repository findings
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
