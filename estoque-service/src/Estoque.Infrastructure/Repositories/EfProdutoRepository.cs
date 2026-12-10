@@ -10,9 +10,9 @@ namespace Estoque.Infrastructure.Repositories;
 
 public sealed class EfProdutoRepository : IProdutoRepository
 {
-    private const int QueryTimeoutSeconds = 5;
-    private const int MaxRepositoryPageSize = 101;
-    private const string LockNotAvailableSqlState = "55P03";
+    private const int TempoLimiteConsultaSegundos = 5;
+    private const int TamanhoMaximoPaginaRepositorio = 101;
+    private const string CodigoSqlBloqueioIndisponivel = "55P03";
 
     private readonly EstoqueDbContext _dbContext;
 
@@ -21,399 +21,399 @@ public sealed class EfProdutoRepository : IProdutoRepository
         _dbContext = dbContext;
     }
 
-    public Task<Result<Produto>> CreateAsync(
+    public Task<Resultado<Produto>> CriarAsync(
         Produto produto,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        var record = ToRecord(produto);
-        _dbContext.Produtos.Add(record);
-        await _dbContext.SaveChangesAsync(timeoutToken).ConfigureAwait(false);
-        return Map(record);
+        var registro = ParaRegistro(produto);
+        _dbContext.Produtos.Add(registro);
+        await _dbContext.SaveChangesAsync(tokenLimite).ConfigureAwait(false);
+        return Mapear(registro);
     }, cancellationToken);
 
-    public Task<Result<Produto>> GetByIdAsync(
+    public Task<Resultado<Produto>> ObterPorIdAsync(
         Guid id,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        var record = await _dbContext.Produtos
+        var registro = await _dbContext.Produtos
             .AsNoTracking()
-            .SingleOrDefaultAsync(product => product.Id == id, timeoutToken)
+            .SingleOrDefaultAsync(produto => produto.Id == id, tokenLimite)
             .ConfigureAwait(false);
-        return record is null
-            ? Result<Produto>.Failure(Errors.ProductNotFound)
-            : Map(record);
+        return registro is null
+            ? Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado)
+            : Mapear(registro);
     }, cancellationToken);
 
-    public Task<Result<IReadOnlyList<Produto>>> ResolveActiveByIdsAsync(
+    public Task<Resultado<IReadOnlyList<Produto>>> ResolverAtivosPorIdsAsync(
         IReadOnlyCollection<Guid> ids,
         CancellationToken cancellationToken)
     {
         if (ids.Count == 0 || ids.Any(id => id == Guid.Empty))
         {
             return Task.FromResult(
-                Result<IReadOnlyList<Produto>>.Failure(Errors.InvalidProductId));
+                Resultado<IReadOnlyList<Produto>>.Falha(ErrosDominio.IdProdutoInvalido));
         }
 
-        var requestedIds = ids.ToArray();
-        return ExecuteAsync<IReadOnlyList<Produto>>(async timeoutToken =>
+        var idsSolicitados = ids.ToArray();
+        return ExecutarAsync<IReadOnlyList<Produto>>(async tokenLimite =>
         {
-            // LINQ translates Contains(Guid[]) to PostgreSQL ANY, keeping this a
-            // single set-based query. The final projection restores caller order.
-            var records = await _dbContext.Produtos
+            // O LINQ traduz Contains(Guid[]) para PostgreSQL ANY, mantendo uma única
+            // consulta em lote. A projeção final restaura a ordem solicitada.
+            var registros = await _dbContext.Produtos
                 .AsNoTracking()
-                .Where(product => requestedIds.Contains(product.Id))
-                .ToListAsync(timeoutToken)
+                .Where(produto => idsSolicitados.Contains(produto.Id))
+                .ToListAsync(tokenLimite)
                 .ConfigureAwait(false);
-            if (records.Count != requestedIds.Length)
+            if (registros.Count != idsSolicitados.Length)
             {
-                return Result<IReadOnlyList<Produto>>.Failure(Errors.ProductLookupIncomplete);
+                return Resultado<IReadOnlyList<Produto>>.Falha(ErrosDominio.ConsultaProdutosIncompleta);
             }
 
-            var byId = records.ToDictionary(product => product.Id);
-            var products = new List<Produto>(requestedIds.Length);
-            foreach (var requestedId in requestedIds)
+            var porId = registros.ToDictionary(produto => produto.Id);
+            var produtos = new List<Produto>(idsSolicitados.Length);
+            foreach (var idSolicitado in idsSolicitados)
             {
-                if (!byId.TryGetValue(requestedId, out var record))
+                if (!porId.TryGetValue(idSolicitado, out var registro))
                 {
-                    return Result<IReadOnlyList<Produto>>.Failure(
-                        Errors.ProductLookupIncomplete);
+                    return Resultado<IReadOnlyList<Produto>>.Falha(
+                        ErrosDominio.ConsultaProdutosIncompleta);
                 }
 
-                var mapped = Map(record);
-                if (mapped.IsFailure)
+                var mapeado = Mapear(registro);
+                if (mapeado.EhFalha)
                 {
-                    return Result<IReadOnlyList<Produto>>.Failure(mapped.Error);
+                    return Resultado<IReadOnlyList<Produto>>.Falha(mapeado.Erro);
                 }
 
-                products.Add(mapped.Value!);
+                produtos.Add(mapeado.Valor!);
             }
 
-            return Result<IReadOnlyList<Produto>>.Success(products);
+            return Resultado<IReadOnlyList<Produto>>.Sucesso(produtos);
         }, cancellationToken);
     }
 
-    public Task<Result<IReadOnlyList<Produto>>> ListActiveAsync(
-        ProdutoCodigo? afterCodigo,
-        int take,
+    public Task<Resultado<IReadOnlyList<Produto>>> ListarAtivosAsync(
+        ProdutoCodigo? aposCodigo,
+        int quantidade,
         CancellationToken cancellationToken)
     {
-        if (take is < 1 or > MaxRepositoryPageSize)
+        if (quantidade is < 1 or > TamanhoMaximoPaginaRepositorio)
         {
             return Task.FromResult(
-                Result<IReadOnlyList<Produto>>.Failure(Errors.InvalidPageSize));
+                Resultado<IReadOnlyList<Produto>>.Falha(ErrosDominio.TamanhoPaginaInvalido));
         }
 
-        return ExecuteAsync<IReadOnlyList<Produto>>(async timeoutToken =>
+        return ExecutarAsync<IReadOnlyList<Produto>>(async tokenLimite =>
         {
-            var query = _dbContext.Produtos.AsNoTracking();
-            if (afterCodigo is not null)
+            var consulta = _dbContext.Produtos.AsNoTracking();
+            if (aposCodigo is not null)
             {
-                query = query.Where(product =>
-                    string.Compare(product.Codigo, afterCodigo.Value) > 0);
+                consulta = consulta.Where(produto =>
+                    string.Compare(produto.Codigo, aposCodigo.Valor) > 0);
             }
 
-            // deleted_at is supplied by the global query filter and intentionally
-            // omitted from the projection, matching the covering index exactly.
-            var rows = await query
-                .OrderBy(product => product.Codigo)
-                .Take(take)
-                .Select(product => new ActiveProdutoRow(
-                    product.Id,
-                    product.Codigo,
-                    product.Descricao,
-                    product.Saldo,
-                    product.Version,
-                    product.CreatedAt,
-                    product.UpdatedAt))
-                .ToListAsync(timeoutToken)
+            // deleted_at é aplicado pelo filtro global e omitido da projeção
+            // para coincidir exatamente com o covering index.
+            var linhas = await consulta
+                .OrderBy(produto => produto.Codigo)
+                .Take(quantidade)
+                .Select(produto => new LinhaProdutoAtivo(
+                    produto.Id,
+                    produto.Codigo,
+                    produto.Descricao,
+                    produto.Saldo,
+                    produto.Versao,
+                    produto.CriadoEm,
+                    produto.AtualizadoEm))
+                .ToListAsync(tokenLimite)
                 .ConfigureAwait(false);
 
-            var products = new List<Produto>(rows.Count);
-            foreach (var row in rows)
+            var produtos = new List<Produto>(linhas.Count);
+            foreach (var linha in linhas)
             {
-                var mapped = Produto.Restore(
-                    row.Id,
-                    row.Codigo,
-                    row.Descricao,
-                    row.Saldo,
-                    row.Version,
-                    row.CreatedAt,
-                    row.UpdatedAt,
-                    deletedAt: null);
-                if (mapped.IsFailure)
+                var mapeado = Produto.Restaurar(
+                    linha.Id,
+                    linha.Codigo,
+                    linha.Descricao,
+                    linha.Saldo,
+                    linha.Versao,
+                    linha.CriadoEm,
+                    linha.AtualizadoEm,
+                    excluidoEm: null);
+                if (mapeado.EhFalha)
                 {
-                    return Result<IReadOnlyList<Produto>>.Failure(mapped.Error);
+                    return Resultado<IReadOnlyList<Produto>>.Falha(mapeado.Erro);
                 }
 
-                products.Add(mapped.Value!);
+                produtos.Add(mapeado.Valor!);
             }
 
-            return Result<IReadOnlyList<Produto>>.Success(products);
+            return Resultado<IReadOnlyList<Produto>>.Sucesso(produtos);
         }, cancellationToken);
     }
 
-    public Task<Result<Produto>> UpdateDetailsAsync(
+    public Task<Resultado<Produto>> AtualizarDetalhesAsync(
         Guid id,
         ProdutoCodigo codigo,
         ProdutoDescricao descricao,
-        long expectedVersion,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        long versaoEsperada,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var transaction = await _dbContext.Database
-            .BeginTransactionAsync(timeoutToken)
+        await using var transacao = await _dbContext.Database
+            .BeginTransactionAsync(tokenLimite)
             .ConfigureAwait(false);
-        var now = DateTimeOffset.UtcNow;
-        var affected = await _dbContext.Produtos
-            .Where(product => product.Id == id && product.Version == expectedVersion)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(product => product.Codigo, codigo.Value)
-                .SetProperty(product => product.Descricao, descricao.Value)
-                .SetProperty(product => product.Version, product => product.Version + 1)
-                .SetProperty(product => product.UpdatedAt, now), timeoutToken)
+        var agora = DateTimeOffset.UtcNow;
+        var afetados = await _dbContext.Produtos
+            .Where(produto => produto.Id == id && produto.Versao == versaoEsperada)
+            .ExecuteUpdateAsync(campos => campos
+                .SetProperty(produto => produto.Codigo, codigo.Valor)
+                .SetProperty(produto => produto.Descricao, descricao.Valor)
+                .SetProperty(produto => produto.Versao, produto => produto.Versao + 1)
+                .SetProperty(produto => produto.AtualizadoEm, agora), tokenLimite)
             .ConfigureAwait(false);
 
-        if (affected != 1)
+        if (afetados != 1)
         {
-            var error = await DiagnoseMutationFailureAsync(
+            var erro = await DiagnosticarFalhaMutacaoAsync(
                 id,
-                expectedVersion,
-                minimumStock: null,
-                timeoutToken).ConfigureAwait(false);
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<Produto>.Failure(error);
+                versaoEsperada,
+                saldoMinimo: null,
+                tokenLimite).ConfigureAwait(false);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<Produto>.Falha(erro);
         }
 
-        var updated = await _dbContext.Produtos
+        var atualizado = await _dbContext.Produtos
             .AsNoTracking()
-            .SingleAsync(product => product.Id == id, timeoutToken)
+            .SingleAsync(produto => produto.Id == id, tokenLimite)
             .ConfigureAwait(false);
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return Map(updated);
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return Mapear(atualizado);
     }, cancellationToken);
 
-    public Task<Result<Produto>> UpdateSaldoAsync(
+    public Task<Resultado<Produto>> AtualizarSaldoAsync(
         Guid id,
-        long expectedVersion,
+        long versaoEsperada,
         int quantidade,
         CancellationToken cancellationToken)
     {
         if (id == Guid.Empty)
         {
-            return Task.FromResult(Result<Produto>.Failure(Errors.InvalidProductId));
+            return Task.FromResult(Resultado<Produto>.Falha(ErrosDominio.IdProdutoInvalido));
         }
 
-        if (expectedVersion <= 0)
+        if (versaoEsperada <= 0)
         {
-            return Task.FromResult(Result<Produto>.Failure(Errors.InvalidVersion));
+            return Task.FromResult(Resultado<Produto>.Falha(ErrosDominio.VersaoInvalida));
         }
 
         if (quantidade <= 0)
         {
-            return Task.FromResult(Result<Produto>.Failure(Errors.InvalidDebitQuantity));
+            return Task.FromResult(Resultado<Produto>.Falha(ErrosDominio.QuantidadeBaixaInvalida));
         }
 
-        return ExecuteAsync(async timeoutToken =>
+        return ExecutarAsync(async tokenLimite =>
         {
-            await using var transaction = await _dbContext.Database
-                .BeginTransactionAsync(timeoutToken)
+            await using var transacao = await _dbContext.Database
+                .BeginTransactionAsync(tokenLimite)
                 .ConfigureAwait(false);
-            var now = DateTimeOffset.UtcNow;
-            var affected = await _dbContext.Produtos
-                .Where(product =>
-                    product.Id == id &&
-                    product.Version == expectedVersion &&
-                    product.Saldo >= quantidade)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(product => product.Saldo, product => product.Saldo - quantidade)
-                    .SetProperty(product => product.Version, product => product.Version + 1)
-                    .SetProperty(product => product.UpdatedAt, now), timeoutToken)
+            var agora = DateTimeOffset.UtcNow;
+            var afetados = await _dbContext.Produtos
+                .Where(produto =>
+                    produto.Id == id &&
+                    produto.Versao == versaoEsperada &&
+                    produto.Saldo >= quantidade)
+                .ExecuteUpdateAsync(campos => campos
+                    .SetProperty(produto => produto.Saldo, produto => produto.Saldo - quantidade)
+                    .SetProperty(produto => produto.Versao, produto => produto.Versao + 1)
+                    .SetProperty(produto => produto.AtualizadoEm, agora), tokenLimite)
                 .ConfigureAwait(false);
 
-            if (affected != 1)
+            if (afetados != 1)
             {
-                var error = await DiagnoseMutationFailureAsync(
+                var erro = await DiagnosticarFalhaMutacaoAsync(
                     id,
-                    expectedVersion,
+                    versaoEsperada,
                     quantidade,
-                    timeoutToken).ConfigureAwait(false);
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<Produto>.Failure(error);
+                    tokenLimite).ConfigureAwait(false);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<Produto>.Falha(erro);
             }
 
-            var updated = await _dbContext.Produtos
+            var atualizado = await _dbContext.Produtos
                 .AsNoTracking()
-                .SingleAsync(product => product.Id == id, timeoutToken)
+                .SingleAsync(produto => produto.Id == id, tokenLimite)
                 .ConfigureAwait(false);
-            await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-            return Map(updated);
+            await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+            return Mapear(atualizado);
         }, cancellationToken);
     }
 
-    public async Task<Result> SoftDeleteAsync(
+    public async Task<Resultado> ExcluirLogicamenteAsync(
         Guid id,
-        long expectedVersion,
+        long versaoEsperada,
         CancellationToken cancellationToken)
     {
-        var outcome = await ExecuteAsync<bool>(async timeoutToken =>
+        var resultado = await ExecutarAsync<bool>(async tokenLimite =>
         {
-            var now = DateTimeOffset.UtcNow;
-            var affected = await _dbContext.Produtos
-                .Where(product => product.Id == id && product.Version == expectedVersion)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(product => product.DeletedAt, now)
-                    .SetProperty(product => product.UpdatedAt, now)
-                    .SetProperty(product => product.Version, product => product.Version + 1),
-                    timeoutToken)
+            var agora = DateTimeOffset.UtcNow;
+            var afetados = await _dbContext.Produtos
+                .Where(produto => produto.Id == id && produto.Versao == versaoEsperada)
+                .ExecuteUpdateAsync(campos => campos
+                    .SetProperty(produto => produto.ExcluidoEm, agora)
+                    .SetProperty(produto => produto.AtualizadoEm, agora)
+                    .SetProperty(produto => produto.Versao, produto => produto.Versao + 1),
+                    tokenLimite)
                 .ConfigureAwait(false);
-            if (affected == 1)
+            if (afetados == 1)
             {
-                return Result<bool>.Success(true);
+                return Resultado<bool>.Sucesso(true);
             }
 
-            var error = await DiagnoseMutationFailureAsync(
+            var erro = await DiagnosticarFalhaMutacaoAsync(
                 id,
-                expectedVersion,
-                minimumStock: null,
-                timeoutToken).ConfigureAwait(false);
-            return Result<bool>.Failure(error);
+                versaoEsperada,
+                saldoMinimo: null,
+                tokenLimite).ConfigureAwait(false);
+            return Resultado<bool>.Falha(erro);
         }, cancellationToken).ConfigureAwait(false);
 
-        return outcome.IsSuccess
-            ? Result.Success()
-            : Result.Failure(outcome.Error);
+        return resultado.EhSucesso
+            ? Resultado.Sucesso()
+            : Resultado.Falha(resultado.Erro);
     }
 
-    private async Task<Error> DiagnoseMutationFailureAsync(
+    private async Task<Erro> DiagnosticarFalhaMutacaoAsync(
         Guid id,
-        long expectedVersion,
-        int? minimumStock,
+        long versaoEsperada,
+        int? saldoMinimo,
         CancellationToken cancellationToken)
     {
-        var current = await _dbContext.Produtos
+        var atual = await _dbContext.Produtos
             .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(product => product.Id == id)
-            .Select(product => new
+            .Where(produto => produto.Id == id)
+            .Select(produto => new
             {
-                product.Version,
-                product.Saldo,
-                product.DeletedAt,
+                produto.Versao,
+                produto.Saldo,
+                produto.ExcluidoEm,
             })
             .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (current is null || current.DeletedAt.HasValue)
+        if (atual is null || atual.ExcluidoEm.HasValue)
         {
-            return Errors.ProductNotFound;
+            return ErrosDominio.ProdutoNaoEncontrado;
         }
 
-        if (current.Version != expectedVersion)
+        if (atual.Versao != versaoEsperada)
         {
-            return Errors.VersionConflict;
+            return ErrosDominio.ConflitoVersao;
         }
 
-        if (minimumStock.HasValue && current.Saldo < minimumStock.Value)
+        if (saldoMinimo.HasValue && atual.Saldo < saldoMinimo.Value)
         {
-            return Errors.InsufficientStock;
+            return ErrosDominio.SaldoInsuficiente;
         }
 
-        return Errors.ConcurrentChange;
+        return ErrosDominio.AlteracaoConcorrente;
     }
 
-    private static ProdutoRecord ToRecord(Produto produto) => new()
+    private static ProdutoRegistro ParaRegistro(Produto produto) => new()
     {
         Id = produto.Id,
-        Codigo = produto.Codigo.Value,
-        Descricao = produto.Descricao.Value,
+        Codigo = produto.Codigo.Valor,
+        Descricao = produto.Descricao.Valor,
         Saldo = produto.Saldo,
-        Version = produto.Version,
-        CreatedAt = produto.CreatedAt,
-        UpdatedAt = produto.UpdatedAt,
-        DeletedAt = produto.DeletedAt,
+        Versao = produto.Versao,
+        CriadoEm = produto.CriadoEm,
+        AtualizadoEm = produto.AtualizadoEm,
+        ExcluidoEm = produto.ExcluidoEm,
     };
 
-    private static Result<Produto> Map(ProdutoRecord record) => Produto.Restore(
-        record.Id,
-        record.Codigo,
-        record.Descricao,
-        record.Saldo,
-        record.Version,
-        record.CreatedAt,
-        record.UpdatedAt,
-        record.DeletedAt);
+    private static Resultado<Produto> Mapear(ProdutoRegistro registro) => Produto.Restaurar(
+        registro.Id,
+        registro.Codigo,
+        registro.Descricao,
+        registro.Saldo,
+        registro.Versao,
+        registro.CriadoEm,
+        registro.AtualizadoEm,
+        registro.ExcluidoEm);
 
-    private static async Task<Result<T>> ExecuteAsync<T>(
-        Func<CancellationToken, Task<Result<T>>> operation,
+    private static async Task<Resultado<T>> ExecutarAsync<T>(
+        Func<CancellationToken, Task<Resultado<T>>> operacao,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteConsultaSegundos));
 
         try
         {
-            return await operation(timeout.Token).ConfigureAwait(false);
+            return await operacao(tempoLimite.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<T>.Failure(Errors.RequestCancelled);
+            return Resultado<T>.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (OperationCanceledException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (DbUpdateConcurrencyException)
         {
-            return Result<T>.Failure(Errors.ConcurrentChange);
+            return Resultado<T>.Falha(ErrosDominio.AlteracaoConcorrente);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             postgres.SqlState == PostgresErrorCodes.UniqueViolation &&
             string.Equals(
                 postgres.ConstraintName,
                 "ux_produtos_codigo_ativos_covering",
                 StringComparison.Ordinal))
         {
-            return Result<T>.Failure(Errors.DuplicateProductCode);
+            return Resultado<T>.Falha(ErrosDominio.CodigoProdutoDuplicado);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             (postgres.SqlState == PostgresErrorCodes.QueryCanceled ||
-             postgres.SqlState == LockNotAvailableSqlState))
+             postgres.SqlState == CodigoSqlBloqueioIndisponivel))
         {
-            return Result<T>.Failure(cancellationToken.IsCancellationRequested
-                ? Errors.RequestCancelled
-                : Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(cancellationToken.IsCancellationRequested
+                ? ErrosDominio.RequisicaoCancelada
+                : ErrosDominio.TempoLimiteBanco);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             postgres.SqlState is PostgresErrorCodes.UniqueViolation or
                 PostgresErrorCodes.CheckViolation)
         {
-            return Result<T>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<T>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
         catch (TimeoutException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
-        catch (NpgsqlException exception) when (ContainsTimeout(exception))
+        catch (NpgsqlException excecao) when (ContemTimeout(excecao))
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (NpgsqlException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
         catch (DbUpdateException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
     }
 
-    private static PostgresException? FindPostgresException(Exception exception)
+    private static PostgresException? EncontrarExcecaoPostgres(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is PostgresException postgres)
+            if (atual is PostgresException postgres)
             {
                 return postgres;
             }
@@ -422,11 +422,11 @@ public sealed class EfProdutoRepository : IProdutoRepository
         return null;
     }
 
-    private static bool ContainsTimeout(Exception exception)
+    private static bool ContemTimeout(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is TimeoutException)
+            if (atual is TimeoutException)
             {
                 return true;
             }
@@ -435,12 +435,12 @@ public sealed class EfProdutoRepository : IProdutoRepository
         return false;
     }
 
-    private sealed record ActiveProdutoRow(
+    private sealed record LinhaProdutoAtivo(
         Guid Id,
         string Codigo,
         string Descricao,
         int Saldo,
-        long Version,
-        DateTimeOffset CreatedAt,
-        DateTimeOffset UpdatedAt);
+        long Versao,
+        DateTimeOffset CriadoEm,
+        DateTimeOffset AtualizadoEm);
 }

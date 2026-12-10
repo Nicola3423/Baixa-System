@@ -16,300 +16,300 @@ namespace Faturamento.Infrastructure.Repositories;
 /// </summary>
 public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
 {
-    private const int QueryTimeoutSeconds = 5;
-    private const string ProcessingStatus = "PROCESSING";
-    private const string CompletedStatus = "COMPLETED";
-    private const string FailedStatus = "FAILED";
-    private const string ProcessingResourceIndex =
+    private const int TempoLimiteConsultaSegundos = 5;
+    private const string StatusProcessando = "PROCESSING";
+    private const string StatusConcluido = "COMPLETED";
+    private const string StatusFalha = "FAILED";
+    private const string IndiceRecursoEmProcessamento =
         "ux_idempotency_keys_processing_resource";
-    private const string LockNotAvailableSqlState = "55P03";
-    private const string SerializationFailureSqlState = "40001";
-    private const string DeadlockDetectedSqlState = "40P01";
+    private const string CodigoSqlBloqueioIndisponivel = "55P03";
+    private const string CodigoSqlFalhaSerializacao = "40001";
+    private const string CodigoSqlDeadlockDetectado = "40P01";
 
-    private readonly DatabaseManager _database;
+    private readonly DatabaseManager _bancoDados;
 
-    public NpgsqlImpressaoRepository(DatabaseManager database)
+    public NpgsqlImpressaoRepository(DatabaseManager bancoDados)
     {
-        _database = database;
+        _bancoDados = bancoDados;
     }
 
-    public Task<Result<ImpressaoClaim>> TryClaimAsync(
+    public Task<Resultado<ImpressaoReserva>> TentarReservarAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var connection =
-            await _database.OpenConnectionAsync(timeoutToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(
+        await using var conexao =
+            await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
+        await using var transacao = await conexao.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
-            timeoutToken).ConfigureAwait(false);
+            tokenLimite).ConfigureAwait(false);
 
-        var invoiceRow = await LoadInvoiceForUpdateAsync(
-            connection,
-            transaction,
+        var linhaNota = await CarregarNotaParaAtualizacaoAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            timeoutToken).ConfigureAwait(false);
-        if (invoiceRow.IsFailure)
+            tokenLimite).ConfigureAwait(false);
+        if (linhaNota.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(invoiceRow.Error);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(linhaNota.Erro);
         }
 
-        await DeleteExpiredIdempotencyAsync(
-            connection,
-            transaction,
-            scope,
-            idempotencyKey,
-            timeoutToken).ConfigureAwait(false);
+        await ExcluirIdempotenciaExpiradaAsync(
+            conexao,
+            transacao,
+            escopo,
+            chaveIdempotencia,
+            tokenLimite).ConfigureAwait(false);
 
-        var idempotency = await LoadIdempotencyForUpdateAsync(
-            connection,
-            transaction,
-            scope,
-            idempotencyKey,
-            timeoutToken).ConfigureAwait(false);
-        if (idempotency is not null)
+        var idempotencia = await CarregarIdempotenciaParaAtualizacaoAsync(
+            conexao,
+            transacao,
+            escopo,
+            chaveIdempotencia,
+            tokenLimite).ConfigureAwait(false);
+        if (idempotencia is not null)
         {
-            if (!string.Equals(idempotency.RequestHash, requestHash, StringComparison.Ordinal) ||
-                idempotency.ResourceId != notaFiscalId)
+            if (!string.Equals(idempotencia.HashRequisicao, hashRequisicao, StringComparison.Ordinal) ||
+                idempotencia.RecursoId != notaFiscalId)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<ImpressaoClaim>.Failure(Errors.IdempotencyConflict);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<ImpressaoReserva>.Falha(ErrosDominio.ConflitoIdempotencia);
             }
 
-            if (string.Equals(idempotency.Status, CompletedStatus, StringComparison.Ordinal))
+            if (string.Equals(idempotencia.Status, StatusConcluido, StringComparison.Ordinal))
             {
-                var replayedInvoice = await LoadInvoiceWithItemsAsync(
-                    connection,
-                    transaction,
-                    invoiceRow.Value!,
-                    timeoutToken).ConfigureAwait(false);
-                if (replayedInvoice.IsFailure || replayedInvoice.Value!.Status != StatusNF.Fechada)
+                var notaReexecutada = await CarregarNotaComItensAsync(
+                    conexao,
+                    transacao,
+                    linhaNota.Valor!,
+                    tokenLimite).ConfigureAwait(false);
+                if (notaReexecutada.EhFalha || notaReexecutada.Valor!.Status != StatusNF.Fechada)
                 {
-                    await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                    return Result<ImpressaoClaim>.Failure(Errors.PersistenceInvariantViolation);
+                    await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                    return Resultado<ImpressaoReserva>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
                 }
 
-                await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-                return Result<ImpressaoClaim>.Success(
-                    new ImpressaoClaim(replayedInvoice.Value, Replayed: true));
+                await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<ImpressaoReserva>.Sucesso(
+                    new ImpressaoReserva(notaReexecutada.Valor, Reexecutado: true));
             }
 
-            if (string.Equals(idempotency.Status, ProcessingStatus, StringComparison.Ordinal) &&
-                idempotency.LeaseIsActive)
+            if (string.Equals(idempotencia.Status, StatusProcessando, StringComparison.Ordinal) &&
+                idempotencia.LeaseAtivo)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<ImpressaoClaim>.Failure(Errors.IdempotencyInProgress);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<ImpressaoReserva>.Falha(ErrosDominio.IdempotenciaEmAndamento);
             }
 
-            if (!string.Equals(idempotency.Status, FailedStatus, StringComparison.Ordinal) &&
-                !string.Equals(idempotency.Status, ProcessingStatus, StringComparison.Ordinal))
+            if (!string.Equals(idempotencia.Status, StatusFalha, StringComparison.Ordinal) &&
+                !string.Equals(idempotencia.Status, StatusProcessando, StringComparison.Ordinal))
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<ImpressaoClaim>.Failure(Errors.PersistenceInvariantViolation);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<ImpressaoReserva>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
             }
         }
 
-        if (!StatusNFStorage.TryParse(invoiceRow.Value!.Status, out var invoiceStatus))
+        if (!StatusNFStorage.TentarInterpretar(linhaNota.Valor!.Status, out var statusNota))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(Errors.PersistenceInvariantViolation);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
-        if (invoiceStatus != StatusNF.Aberta)
+        if (statusNota != StatusNF.Aberta)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(Errors.InvoiceNotOpen);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(ErrosDominio.NotaNaoAberta);
         }
 
-        var invoice = await LoadInvoiceWithItemsAsync(
-            connection,
-            transaction,
-            invoiceRow.Value,
-            timeoutToken).ConfigureAwait(false);
-        if (invoice.IsFailure)
+        var nota = await CarregarNotaComItensAsync(
+            conexao,
+            transacao,
+            linhaNota.Valor,
+            tokenLimite).ConfigureAwait(false);
+        if (nota.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(invoice.Error);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(nota.Erro);
         }
 
-        var printable = invoice.Value!.ValidateForPrinting();
-        if (printable.IsFailure)
+        var imprimivel = nota.Valor!.ValidarParaImpressao();
+        if (imprimivel.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(printable.Error);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(imprimivel.Erro);
         }
 
-        await ExpireStaleClaimsAsync(
-            connection,
-            transaction,
+        await ExpirarReservasVencidasAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            scope,
-            timeoutToken).ConfigureAwait(false);
+            escopo,
+            tokenLimite).ConfigureAwait(false);
 
-        if (await HasActiveClaimAsync(
-                connection,
-                transaction,
+        if (await PossuiReservaAtivaAsync(
+                conexao,
+                transacao,
                 notaFiscalId,
-                scope,
-                idempotencyKey,
-                timeoutToken).ConfigureAwait(false))
+                escopo,
+                chaveIdempotencia,
+                tokenLimite).ConfigureAwait(false))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(Errors.IdempotencyInProgress);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(ErrosDominio.IdempotenciaEmAndamento);
         }
 
-        var claimed = await UpsertClaimAsync(
-            connection,
-            transaction,
+        var reservada = await InserirOuReativarReservaAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            scope,
-            idempotencyKey,
-            requestHash,
-            timeoutToken).ConfigureAwait(false);
-        if (!claimed)
+            escopo,
+            chaveIdempotencia,
+            hashRequisicao,
+            tokenLimite).ConfigureAwait(false);
+        if (!reservada)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<ImpressaoClaim>.Failure(Errors.IdempotencyConflict);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<ImpressaoReserva>.Falha(ErrosDominio.ConflitoIdempotencia);
         }
 
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return Result<ImpressaoClaim>.Success(new ImpressaoClaim(invoice.Value, Replayed: false));
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return Resultado<ImpressaoReserva>.Sucesso(new ImpressaoReserva(nota.Valor, Reexecutado: false));
     }, cancellationToken);
 
-    public Task<Result<NotaFiscal>> CompleteAsync(
+    public Task<Resultado<NotaFiscal>> ConcluirAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var connection =
-            await _database.OpenConnectionAsync(timeoutToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(
+        await using var conexao =
+            await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
+        await using var transacao = await conexao.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
-            timeoutToken).ConfigureAwait(false);
+            tokenLimite).ConfigureAwait(false);
 
-        var invoiceRow = await LoadInvoiceForUpdateAsync(
-            connection,
-            transaction,
+        var linhaNota = await CarregarNotaParaAtualizacaoAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            timeoutToken).ConfigureAwait(false);
-        if (invoiceRow.IsFailure)
+            tokenLimite).ConfigureAwait(false);
+        if (linhaNota.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(invoiceRow.Error);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(linhaNota.Erro);
         }
 
-        var idempotency = await LoadIdempotencyForUpdateAsync(
-            connection,
-            transaction,
-            scope,
-            idempotencyKey,
-            timeoutToken).ConfigureAwait(false);
-        if (idempotency is null)
+        var idempotencia = await CarregarIdempotenciaParaAtualizacaoAsync(
+            conexao,
+            transacao,
+            escopo,
+            chaveIdempotencia,
+            tokenLimite).ConfigureAwait(false);
+        if (idempotencia is null)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.IdempotencyClaimLost);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ReservaIdempotenciaPerdida);
         }
 
-        if (!string.Equals(idempotency.RequestHash, requestHash, StringComparison.Ordinal) ||
-            idempotency.ResourceId != notaFiscalId)
+        if (!string.Equals(idempotencia.HashRequisicao, hashRequisicao, StringComparison.Ordinal) ||
+            idempotencia.RecursoId != notaFiscalId)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.IdempotencyConflict);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ConflitoIdempotencia);
         }
 
-        if (string.Equals(idempotency.Status, CompletedStatus, StringComparison.Ordinal))
+        if (string.Equals(idempotencia.Status, StatusConcluido, StringComparison.Ordinal))
         {
-            var replayed = await LoadInvoiceWithItemsAsync(
-                connection,
-                transaction,
-                invoiceRow.Value!,
-                timeoutToken).ConfigureAwait(false);
-            if (replayed.IsFailure || replayed.Value!.Status != StatusNF.Fechada)
+            var reexecutada = await CarregarNotaComItensAsync(
+                conexao,
+                transacao,
+                linhaNota.Valor!,
+                tokenLimite).ConfigureAwait(false);
+            if (reexecutada.EhFalha || reexecutada.Valor!.Status != StatusNF.Fechada)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
             }
 
-            await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-            return replayed;
+            await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+            return reexecutada;
         }
 
-        if (!string.Equals(idempotency.Status, ProcessingStatus, StringComparison.Ordinal))
+        if (!string.Equals(idempotencia.Status, StatusProcessando, StringComparison.Ordinal))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.IdempotencyClaimLost);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ReservaIdempotenciaPerdida);
         }
 
-        if (!StatusNFStorage.TryParse(invoiceRow.Value!.Status, out var currentStatus))
+        if (!StatusNFStorage.TentarInterpretar(linhaNota.Valor!.Status, out var statusAtual))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
-        if (currentStatus != StatusNF.Aberta)
+        if (statusAtual != StatusNF.Aberta)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.ConcurrentInvoiceChange);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.AlteracaoConcorrenteNota);
         }
 
-        var items = await LoadItemsAsync(
-            connection,
-            transaction,
+        var itens = await CarregarItensAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            timeoutToken).ConfigureAwait(false);
-        if (items.IsFailure)
+            tokenLimite).ConfigureAwait(false);
+        if (itens.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(items.Error);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(itens.Erro);
         }
 
-        var closedRow = await CloseInvoiceAsync(
-            connection,
-            transaction,
+        var linhaFechada = await FecharNotaAsync(
+            conexao,
+            transacao,
             notaFiscalId,
-            timeoutToken).ConfigureAwait(false);
-        if (closedRow is null)
+            tokenLimite).ConfigureAwait(false);
+        if (linhaFechada is null)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.ConcurrentInvoiceChange);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.AlteracaoConcorrenteNota);
         }
 
-        var closedInvoice = RestoreInvoice(closedRow, items.Value!);
-        if (closedInvoice.IsFailure)
+        var notaFechada = RestaurarNota(linhaFechada, itens.Valor!);
+        if (notaFechada.EhFalha)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return closedInvoice;
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return notaFechada;
         }
 
-        if (!await CompleteClaimAsync(
-                connection,
-                transaction,
-                closedInvoice.Value!,
-                scope,
-                idempotencyKey,
-                requestHash,
-                timeoutToken).ConfigureAwait(false))
+        if (!await ConcluirReservaAsync(
+                conexao,
+                transacao,
+                notaFechada.Valor!,
+                escopo,
+                chaveIdempotencia,
+                hashRequisicao,
+                tokenLimite).ConfigureAwait(false))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.IdempotencyClaimLost);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ReservaIdempotenciaPerdida);
         }
 
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return closedInvoice;
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return notaFechada;
     }, cancellationToken);
 
-    public Task<Result> FailAsync(
+    public Task<Resultado> RegistrarFalhaAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
-        Error reason,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
+        Erro motivo,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
         const string sql = """
             UPDATE idempotency_keys
@@ -329,29 +329,29 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
               AND status = 'PROCESSING';
             """;
 
-        await using var connection =
-            await _database.OpenConnectionAsync(timeoutToken).ConfigureAwait(false);
-        await using var command = CreateCommand(sql, connection);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        AddParameter(command, NpgsqlDbType.Varchar, requestHash);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        AddParameter(command, NpgsqlDbType.Smallint, GetResponseStatus(reason.Type));
-        AddParameter(command, NpgsqlDbType.Text, reason.Code);
-        AddParameter(command, NpgsqlDbType.Text, reason.Message);
+        await using var conexao =
+            await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
+        await using var comando = CriarComando(sql, conexao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, hashRequisicao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        AdicionarParametro(comando, NpgsqlDbType.Smallint, ObterStatusResposta(motivo.Tipo));
+        AdicionarParametro(comando, NpgsqlDbType.Text, motivo.Codigo);
+        AdicionarParametro(comando, NpgsqlDbType.Text, motivo.Mensagem);
 
-        var affected = await command.ExecuteNonQueryAsync(timeoutToken).ConfigureAwait(false);
-        return affected == 1
-            ? Result.Success()
-            : Result.Failure(Errors.IdempotencyClaimLost);
+        var afetadas = await comando.ExecuteNonQueryAsync(tokenLimite).ConfigureAwait(false);
+        return afetadas == 1
+            ? Resultado.Sucesso()
+            : Resultado.Falha(ErrosDominio.ReservaIdempotenciaPerdida);
     }, cancellationToken);
 
-    public Task<Result> MakeClaimRetryableAsync(
+    public Task<Resultado> LiberarReservaParaRetentativaAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
         const string sql = """
             UPDATE idempotency_keys
@@ -364,23 +364,23 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
               AND status = 'PROCESSING';
             """;
 
-        await using var connection =
-            await _database.OpenConnectionAsync(timeoutToken).ConfigureAwait(false);
-        await using var command = CreateCommand(sql, connection);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        AddParameter(command, NpgsqlDbType.Varchar, requestHash);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
+        await using var conexao =
+            await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
+        await using var comando = CriarComando(sql, conexao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, hashRequisicao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
 
-        var affected = await command.ExecuteNonQueryAsync(timeoutToken).ConfigureAwait(false);
-        return affected == 1
-            ? Result.Success()
-            : Result.Failure(Errors.IdempotencyClaimLost);
+        var afetadas = await comando.ExecuteNonQueryAsync(tokenLimite).ConfigureAwait(false);
+        return afetadas == 1
+            ? Resultado.Sucesso()
+            : Resultado.Falha(ErrosDominio.ReservaIdempotenciaPerdida);
     }, cancellationToken);
 
-    private static async Task<Result<InvoiceRow>> LoadInvoiceForUpdateAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task<Resultado<LinhaNotaFiscal>> CarregarNotaParaAtualizacaoAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
         CancellationToken cancellationToken)
     {
@@ -391,20 +391,20 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             FOR UPDATE;
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken)
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        await using var leitor = await comando.ExecuteReaderAsync(cancellationToken)
             .ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-            ? Result<InvoiceRow>.Success(MapInvoiceRow(reader))
-            : Result<InvoiceRow>.Failure(Errors.InvoiceNotFound);
+        return await leitor.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? Resultado<LinhaNotaFiscal>.Sucesso(MapearLinhaNota(leitor))
+            : Resultado<LinhaNotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
     }
 
-    private static async Task<IdempotencyRow?> LoadIdempotencyForUpdateAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        string scope,
-        string idempotencyKey,
+    private static async Task<LinhaIdempotencia?> CarregarIdempotenciaParaAtualizacaoAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
+        string escopo,
+        string chaveIdempotencia,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -421,30 +421,30 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             FOR UPDATE;
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken)
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        await using var leitor = await comando.ExecuteReaderAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        if (!await leitor.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
 
-        return new IdempotencyRow(
-            reader.GetString(reader.GetOrdinal("request_hash")),
-            reader.GetString(reader.GetOrdinal("status")),
-            reader.IsDBNull(reader.GetOrdinal("resource_id"))
+        return new LinhaIdempotencia(
+            leitor.GetString(leitor.GetOrdinal("request_hash")),
+            leitor.GetString(leitor.GetOrdinal("status")),
+            leitor.IsDBNull(leitor.GetOrdinal("resource_id"))
                 ? null
-                : reader.GetGuid(reader.GetOrdinal("resource_id")),
-            reader.GetBoolean(reader.GetOrdinal("lease_is_active")));
+                : leitor.GetGuid(leitor.GetOrdinal("resource_id")),
+            leitor.GetBoolean(leitor.GetOrdinal("lease_is_active")));
     }
 
-    private static async Task DeleteExpiredIdempotencyAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        string scope,
-        string idempotencyKey,
+    private static async Task ExcluirIdempotenciaExpiradaAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
+        string escopo,
+        string chaveIdempotencia,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -454,31 +454,31 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
               AND expires_at <= clock_timestamp();
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        await comando.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<Result<NotaFiscal>> LoadInvoiceWithItemsAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        InvoiceRow invoice,
+    private static async Task<Resultado<NotaFiscal>> CarregarNotaComItensAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
+        LinhaNotaFiscal nota,
         CancellationToken cancellationToken)
     {
-        var items = await LoadItemsAsync(
-            connection,
-            transaction,
-            invoice.Id,
+        var itens = await CarregarItensAsync(
+            conexao,
+            transacao,
+            nota.Id,
             cancellationToken).ConfigureAwait(false);
-        return items.IsSuccess
-            ? RestoreInvoice(invoice, items.Value!)
-            : Result<NotaFiscal>.Failure(items.Error);
+        return itens.EhSucesso
+            ? RestaurarNota(nota, itens.Valor!)
+            : Resultado<NotaFiscal>.Falha(itens.Erro);
     }
 
-    private static async Task<Result<IReadOnlyList<ItemNota>>> LoadItemsAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task<Resultado<IReadOnlyList<ItemNota>>> CarregarItensAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
         CancellationToken cancellationToken)
     {
@@ -495,38 +495,38 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             ORDER BY id;
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        var items = new List<ItemNota>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken)
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        var itens = new List<ItemNota>();
+        await using var leitor = await comando.ExecuteReaderAsync(cancellationToken)
             .ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await leitor.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            var item = ItemNota.Restore(
-                reader.GetGuid(reader.GetOrdinal("id")),
-                reader.GetGuid(reader.GetOrdinal("nota_fiscal_id")),
-                reader.GetGuid(reader.GetOrdinal("produto_id")),
-                reader.GetString(reader.GetOrdinal("produto_codigo")),
-                reader.GetString(reader.GetOrdinal("produto_descricao")),
-                reader.GetInt32(reader.GetOrdinal("quantidade")),
-                reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("created_at")));
-            if (item.IsFailure)
+            var item = ItemNota.Restaurar(
+                leitor.GetGuid(leitor.GetOrdinal("id")),
+                leitor.GetGuid(leitor.GetOrdinal("nota_fiscal_id")),
+                leitor.GetGuid(leitor.GetOrdinal("produto_id")),
+                leitor.GetString(leitor.GetOrdinal("produto_codigo")),
+                leitor.GetString(leitor.GetOrdinal("produto_descricao")),
+                leitor.GetInt32(leitor.GetOrdinal("quantidade")),
+                leitor.GetFieldValue<DateTimeOffset>(leitor.GetOrdinal("created_at")));
+            if (item.EhFalha)
             {
-                return Result<IReadOnlyList<ItemNota>>.Failure(
-                    Errors.PersistenceInvariantViolation);
+                return Resultado<IReadOnlyList<ItemNota>>.Falha(
+                    ErrosDominio.ViolacaoInvariantePersistencia);
             }
 
-            items.Add(item.Value!);
+            itens.Add(item.Valor!);
         }
 
-        return Result<IReadOnlyList<ItemNota>>.Success(items);
+        return Resultado<IReadOnlyList<ItemNota>>.Sucesso(itens);
     }
 
-    private static async Task ExpireStaleClaimsAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task ExpirarReservasVencidasAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
-        string scope,
+        string escopo,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -543,18 +543,18 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
                   ) <= clock_timestamp();
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        await comando.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<bool> HasActiveClaimAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task<bool> PossuiReservaAtivaAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
+        string escopo,
+        string chaveIdempotencia,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -568,20 +568,20 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             );
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        return await comando.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 
-    private static async Task<bool> UpsertClaimAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task<bool> InserirOuReativarReservaAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -622,17 +622,17 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             RETURNING idempotency_key;
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        AddParameter(command, NpgsqlDbType.Varchar, requestHash);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string;
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, hashRequisicao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        return await comando.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string;
     }
 
-    private static async Task<InvoiceRow?> CloseInvoiceAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+    private static async Task<LinhaNotaFiscal?> FecharNotaAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
         Guid notaFiscalId,
         CancellationToken cancellationToken)
     {
@@ -646,22 +646,22 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
             RETURNING id, numero, status, created_at, updated_at, fechada_at;
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Uuid, notaFiscalId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken)
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        await using var leitor = await comando.ExecuteReaderAsync(cancellationToken)
             .ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-            ? MapInvoiceRow(reader)
+        return await leitor.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? MapearLinhaNota(leitor)
             : null;
     }
 
-    private static async Task<bool> CompleteClaimAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
-        NotaFiscal invoice,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
+    private static async Task<bool> ConcluirReservaAsync(
+        NpgsqlConnection conexao,
+        NpgsqlTransaction transacao,
+        NotaFiscal nota,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -684,166 +684,166 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
               AND status = 'PROCESSING';
             """;
 
-        await using var command = CreateCommand(sql, connection, transaction);
-        AddParameter(command, NpgsqlDbType.Varchar, scope);
-        AddParameter(command, NpgsqlDbType.Varchar, idempotencyKey);
-        AddParameter(command, NpgsqlDbType.Varchar, requestHash);
-        AddParameter(command, NpgsqlDbType.Uuid, invoice.Id);
-        AddParameter(command, NpgsqlDbType.Uuid, invoice.Id);
-        AddParameter(command, NpgsqlDbType.Bigint, invoice.Numero);
-        AddParameter(command, NpgsqlDbType.TimestampTz, invoice.FechadaAt!.Value);
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+        await using var comando = CriarComando(sql, conexao, transacao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, hashRequisicao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
+        AdicionarParametro(comando, NpgsqlDbType.Bigint, nota.Numero);
+        AdicionarParametro(comando, NpgsqlDbType.TimestampTz, nota.FechadaEm!.Value);
+        return await comando.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
-    private static Result<NotaFiscal> RestoreInvoice(
-        InvoiceRow row,
-        IReadOnlyList<ItemNota> items)
+    private static Resultado<NotaFiscal> RestaurarNota(
+        LinhaNotaFiscal linha,
+        IReadOnlyList<ItemNota> itens)
     {
-        if (!StatusNFStorage.TryParse(row.Status, out var status))
+        if (!StatusNFStorage.TentarInterpretar(linha.Status, out var status))
         {
-            return Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
-        var invoice = NotaFiscal.Restore(
-            row.Id,
-            row.Numero,
+        var nota = NotaFiscal.Restaurar(
+            linha.Id,
+            linha.Numero,
             status,
-            items,
-            row.CreatedAt,
-            row.UpdatedAt,
-            row.FechadaAt);
-        return invoice.IsSuccess
-            ? invoice
-            : Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+            itens,
+            linha.CriadoEm,
+            linha.AtualizadoEm,
+            linha.FechadaEm);
+        return nota.EhSucesso
+            ? nota
+            : Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
     }
 
-    private static InvoiceRow MapInvoiceRow(NpgsqlDataReader reader) => new(
-        reader.GetGuid(reader.GetOrdinal("id")),
-        reader.GetInt64(reader.GetOrdinal("numero")),
-        reader.GetString(reader.GetOrdinal("status")),
-        reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("created_at")),
-        reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("updated_at")),
-        reader.IsDBNull(reader.GetOrdinal("fechada_at"))
+    private static LinhaNotaFiscal MapearLinhaNota(NpgsqlDataReader leitor) => new(
+        leitor.GetGuid(leitor.GetOrdinal("id")),
+        leitor.GetInt64(leitor.GetOrdinal("numero")),
+        leitor.GetString(leitor.GetOrdinal("status")),
+        leitor.GetFieldValue<DateTimeOffset>(leitor.GetOrdinal("created_at")),
+        leitor.GetFieldValue<DateTimeOffset>(leitor.GetOrdinal("updated_at")),
+        leitor.IsDBNull(leitor.GetOrdinal("fechada_at"))
             ? null
-            : reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("fechada_at")));
+            : leitor.GetFieldValue<DateTimeOffset>(leitor.GetOrdinal("fechada_at")));
 
-    private static NpgsqlCommand CreateCommand(
+    private static NpgsqlCommand CriarComando(
         string sql,
-        NpgsqlConnection connection,
-        NpgsqlTransaction? transaction = null) =>
-        new(sql, connection, transaction)
+        NpgsqlConnection conexao,
+        NpgsqlTransaction? transacao = null) =>
+        new(sql, conexao, transacao)
         {
-            CommandTimeout = QueryTimeoutSeconds,
+            CommandTimeout = TempoLimiteConsultaSegundos,
         };
 
-    private static void AddParameter(NpgsqlCommand command, NpgsqlDbType type, object value)
+    private static void AdicionarParametro(NpgsqlCommand comando, NpgsqlDbType tipo, object valor)
     {
-        var parameter = command.CreateParameter();
-        parameter.NpgsqlDbType = type;
-        parameter.Value = value;
-        command.Parameters.Add(parameter);
+        var parametro = comando.CreateParameter();
+        parametro.NpgsqlDbType = tipo;
+        parametro.Value = valor;
+        comando.Parameters.Add(parametro);
     }
 
-    private static short GetResponseStatus(ErrorType type) => type switch
+    private static short ObterStatusResposta(TipoErro tipo) => tipo switch
     {
-        ErrorType.Validation => 400,
-        ErrorType.NotFound => 404,
-        ErrorType.Conflict => 409,
-        ErrorType.InsufficientStock => 422,
-        ErrorType.DependencyUnavailable or ErrorType.DependencyTimeout => 503,
-        ErrorType.Cancelled => 408,
+        TipoErro.Validacao => 400,
+        TipoErro.NaoEncontrado => 404,
+        TipoErro.Conflito => 409,
+        TipoErro.SaldoInsuficiente => 422,
+        TipoErro.DependenciaIndisponivel or TipoErro.TempoLimiteDependencia => 503,
+        TipoErro.Cancelado => 408,
         _ => 500,
     };
 
-    private static async Task<Result<T>> ExecuteAsync<T>(
-        Func<CancellationToken, Task<Result<T>>> operation,
+    private static async Task<Resultado<T>> ExecutarAsync<T>(
+        Func<CancellationToken, Task<Resultado<T>>> operacao,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteConsultaSegundos));
 
         try
         {
-            return await operation(timeout.Token).ConfigureAwait(false);
+            return await operacao(tempoLimite.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<T>.Failure(Errors.RequestCancelled);
+            return Resultado<T>.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (OperationCanceledException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
-        catch (PostgresException exception) when (
-            exception.SqlState == PostgresErrorCodes.UniqueViolation &&
+        catch (PostgresException excecao) when (
+            excecao.SqlState == PostgresErrorCodes.UniqueViolation &&
             string.Equals(
-                exception.ConstraintName,
-                ProcessingResourceIndex,
+                excecao.ConstraintName,
+                IndiceRecursoEmProcessamento,
                 StringComparison.Ordinal))
         {
-            return Result<T>.Failure(Errors.IdempotencyInProgress);
+            return Resultado<T>.Falha(ErrosDominio.IdempotenciaEmAndamento);
         }
-        catch (PostgresException exception) when (
-            exception.SqlState is LockNotAvailableSqlState or
-                SerializationFailureSqlState or
-                DeadlockDetectedSqlState)
+        catch (PostgresException excecao) when (
+            excecao.SqlState is CodigoSqlBloqueioIndisponivel or
+                CodigoSqlFalhaSerializacao or
+                CodigoSqlDeadlockDetectado)
         {
-            return Result<T>.Failure(Errors.ConcurrentInvoiceChange);
+            return Resultado<T>.Falha(ErrosDominio.AlteracaoConcorrenteNota);
         }
-        catch (PostgresException exception) when (
-            exception.SqlState == PostgresErrorCodes.QueryCanceled)
+        catch (PostgresException excecao) when (
+            excecao.SqlState == PostgresErrorCodes.QueryCanceled)
         {
-            return Result<T>.Failure(
+            return Resultado<T>.Falha(
                 cancellationToken.IsCancellationRequested
-                    ? Errors.RequestCancelled
-                    : Errors.DatabaseTimeout);
+                    ? ErrosDominio.RequisicaoCancelada
+                    : ErrosDominio.TempoLimiteBanco);
         }
         catch (PostgresException)
         {
-            return Result<T>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<T>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
         catch (TimeoutException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (NpgsqlException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<T>.Failure(Errors.RequestCancelled);
+            return Resultado<T>.Falha(ErrosDominio.RequisicaoCancelada);
         }
-        catch (NpgsqlException exception) when (ContainsTimeout(exception))
+        catch (NpgsqlException excecao) when (ContemTempoLimite(excecao))
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (NpgsqlException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
         catch (Exception)
         {
-            return Result<T>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<T>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
     }
 
-    private static async Task<Result> ExecuteAsync(
-        Func<CancellationToken, Task<Result>> operation,
+    private static async Task<Resultado> ExecutarAsync(
+        Func<CancellationToken, Task<Resultado>> operacao,
         CancellationToken cancellationToken)
     {
-        var result = await ExecuteAsync(async token =>
+        var resultado = await ExecutarAsync(async token =>
         {
-            var nonGeneric = await operation(token).ConfigureAwait(false);
-            return nonGeneric.IsSuccess
-                ? Result<bool>.Success(true)
-                : Result<bool>.Failure(nonGeneric.Error);
+            var naoGenerico = await operacao(token).ConfigureAwait(false);
+            return naoGenerico.EhSucesso
+                ? Resultado<bool>.Sucesso(true)
+                : Resultado<bool>.Falha(naoGenerico.Erro);
         }, cancellationToken).ConfigureAwait(false);
 
-        return result.IsSuccess ? Result.Success() : Result.Failure(result.Error);
+        return resultado.EhSucesso ? Resultado.Sucesso() : Resultado.Falha(resultado.Erro);
     }
 
-    private static bool ContainsTimeout(Exception exception)
+    private static bool ContemTempoLimite(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is TimeoutException)
+            if (atual is TimeoutException)
             {
                 return true;
             }
@@ -852,17 +852,17 @@ public sealed class NpgsqlImpressaoRepository : IImpressaoRepository
         return false;
     }
 
-    private sealed record InvoiceRow(
+    private sealed record LinhaNotaFiscal(
         Guid Id,
         long Numero,
         string Status,
-        DateTimeOffset CreatedAt,
-        DateTimeOffset UpdatedAt,
-        DateTimeOffset? FechadaAt);
+        DateTimeOffset CriadoEm,
+        DateTimeOffset AtualizadoEm,
+        DateTimeOffset? FechadaEm);
 
-    private sealed record IdempotencyRow(
-        string RequestHash,
+    private sealed record LinhaIdempotencia(
+        string HashRequisicao,
         string Status,
-        Guid? ResourceId,
-        bool LeaseIsActive);
+        Guid? RecursoId,
+        bool LeaseAtivo);
 }

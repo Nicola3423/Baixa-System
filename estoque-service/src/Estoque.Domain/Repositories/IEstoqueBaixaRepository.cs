@@ -5,10 +5,10 @@ namespace Estoque.Domain.Repositories;
 
 public interface IEstoqueBaixaRepository
 {
-    Task<Result<BaixaEstoqueResultado>> DebitBatchAsync(
+    Task<Resultado<BaixaEstoqueResultado>> BaixarEmLoteAsync(
         Guid operacaoId,
-        string idempotencyKey,
-        string requestHash,
+        string chaveIdempotencia,
+        string hashRequisicao,
         IReadOnlyList<BaixaEstoqueItem> itens,
         CancellationToken cancellationToken);
 }

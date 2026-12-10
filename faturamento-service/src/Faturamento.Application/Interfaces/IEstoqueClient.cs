@@ -5,15 +5,15 @@ namespace Faturamento.Application.Interfaces;
 
 public interface IEstoqueClient
 {
-    Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+    Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
         IReadOnlyCollection<Guid> produtoIds,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken);
 
-    Task<Result> BaixarAsync(
-        BaixaEstoqueRequest request,
+    Task<Resultado> BaixarAsync(
+        BaixaEstoqueRequest requisicao,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken);
 }

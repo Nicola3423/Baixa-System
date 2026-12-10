@@ -17,328 +17,328 @@ namespace Faturamento.Infrastructure.IntegrationTests;
 public sealed class ImpressaoRepositoryIntegrationTests
 {
     [PostgresFact]
-    public async Task CompletedClaim_IsReplayedWithoutCreatingAnotherClaim()
+    public async Task ReservaConcluida_EhReexecutadaSemCriarNovaReserva()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var key = $"integration-replay-{Guid.NewGuid():N}";
-        var hash = RequestHash(invoiceId);
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-replay-{Guid.NewGuid():N}";
+        var hash = CalcularHashRequisicao(notaId);
+        await SemearNotaAbertaAsync(stringConexao, notaId);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var repository = new NpgsqlImpressaoRepository(manager);
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
 
-            var claimed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var reservada = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
-            var completed = await repository.CompleteAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var concluida = await repositorio.ConcluirAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
-            var replayed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var reexecutada = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
 
-            Assert.True(claimed.IsSuccess);
-            Assert.False(claimed.Value!.Replayed);
-            Assert.True(completed.IsSuccess);
-            Assert.Equal(StatusNF.Fechada, completed.Value!.Status);
-            Assert.True(replayed.IsSuccess);
-            Assert.True(replayed.Value!.Replayed);
-            Assert.Equal(StatusNF.Fechada, replayed.Value.NotaFiscal.Status);
+            Assert.True(reservada.EhSucesso);
+            Assert.False(reservada.Valor!.Reexecutado);
+            Assert.True(concluida.EhSucesso);
+            Assert.Equal(StatusNF.Fechada, concluida.Valor!.Status);
+            Assert.True(reexecutada.EhSucesso);
+            Assert.True(reexecutada.Valor!.Reexecutado);
+            Assert.Equal(StatusNF.Fechada, reexecutada.Valor.NotaFiscal.Status);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
     [PostgresFact]
-    public async Task ConfirmedStockRejection_ReleasesClaimAndKeepsInvoiceOpen()
+    public async Task RejeicaoConfirmadaEstoque_LiberaReservaEMantemNotaAberta()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var key = $"integration-failure-{Guid.NewGuid():N}";
-        var hash = RequestHash(invoiceId);
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-failure-{Guid.NewGuid():N}";
+        var hash = CalcularHashRequisicao(notaId);
+        await SemearNotaAbertaAsync(stringConexao, notaId);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var repository = new NpgsqlImpressaoRepository(manager);
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
 
-            var claimed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var reservada = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
-            var failed = await repository.FailAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var falhou = await repositorio.RegistrarFalhaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
-                Errors.InsufficientStock,
+                ErrosDominio.SaldoInsuficiente,
                 CancellationToken.None);
-            var state = await ReadStateAsync(connectionString, invoiceId, key);
+            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
 
-            Assert.True(claimed.IsSuccess);
-            Assert.True(failed.IsSuccess);
-            Assert.Equal("ABERTA", state.InvoiceStatus);
-            Assert.Null(state.ClosedAt);
-            Assert.Equal("FAILED", state.IdempotencyStatus);
-            Assert.Equal((short)422, state.ResponseStatus);
+            Assert.True(reservada.EhSucesso);
+            Assert.True(falhou.EhSucesso);
+            Assert.Equal("ABERTA", estado.StatusNota);
+            Assert.Null(estado.FechadaEm);
+            Assert.Equal("FAILED", estado.StatusIdempotencia);
+            Assert.Equal((short)422, estado.StatusResposta);
 
-            var reclaimed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var reservadaNovamente = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
-            Assert.True(reclaimed.IsSuccess);
-            Assert.False(reclaimed.Value!.Replayed);
+            Assert.True(reservadaNovamente.EhSucesso);
+            Assert.False(reservadaNovamente.Valor!.Reexecutado);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
     [PostgresFact]
-    public async Task RemoteCommitWithLostResponse_BlocksMutationsUntilReplayClosesInvoice()
+    public async Task CommitRemotoComRespostaPerdida_BloqueiaMutacoesAteReplayFecharNota()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var key = $"integration-ambiguous-{Guid.NewGuid():N}";
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-ambiguous-{Guid.NewGuid():N}";
+        await SemearNotaAbertaAsync(stringConexao, notaId);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var printRepository = new NpgsqlImpressaoRepository(manager);
-            var stock = new CommitThenLoseResponseEstoqueClient();
-            var useCase = new ImprimirNotaUseCase(printRepository, stock);
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorioImpressao = new NpgsqlImpressaoRepository(gerenciador);
+            var estoque = new EstoqueClientCommitERespostaPerdida();
+            var casoUso = new ImprimirNotaUseCase(repositorioImpressao, estoque);
 
-            var firstAttempt = await useCase.ExecuteAsync(
-                invoiceId,
-                key,
+            var primeiraTentativa = await casoUso.ExecutarAsync(
+                notaId,
+                chave,
                 "integration-ambiguous-first",
                 "Bearer integration-token",
                 CancellationToken.None);
-            var ambiguousState = await ReadStateAsync(connectionString, invoiceId, key);
+            var estadoAmbiguo = await LerEstadoAsync(stringConexao, notaId, chave);
 
-            Assert.True(firstAttempt.IsFailure);
-            Assert.Equal(Errors.StockTimeout, firstAttempt.Error);
-            Assert.Equal(1, stock.DebitCommitCount);
-            Assert.Equal("ABERTA", ambiguousState.InvoiceStatus);
-            Assert.Equal("PROCESSING", ambiguousState.IdempotencyStatus);
-            Assert.False(ambiguousState.LeaseIsActive);
+            Assert.True(primeiraTentativa.EhFalha);
+            Assert.Equal(ErrosDominio.TempoLimiteEstoque, primeiraTentativa.Erro);
+            Assert.Equal(1, estoque.ContagemCommitsBaixa);
+            Assert.Equal("ABERTA", estadoAmbiguo.StatusNota);
+            Assert.Equal("PROCESSING", estadoAmbiguo.StatusIdempotencia);
+            Assert.False(estadoAmbiguo.LeaseAtivo);
 
-            var replacement = ItemNota.Restore(
+            var substituto = ItemNota.Restaurar(
                 Guid.NewGuid(),
-                invoiceId,
+                notaId,
                 Guid.NewGuid(),
                 "MUST-NOT-REPLACE",
                 "Mutação bloqueada durante reconciliação",
                 1,
-                DateTimeOffset.UtcNow).Value!;
-            await using (var context = CreateContext(manager))
+                DateTimeOffset.UtcNow).Valor!;
+            await using (var contexto = CriarContexto(gerenciador))
             {
-                var invoiceRepository = new EfNotaRepository(context);
-                var update = await invoiceRepository.ReplaceItemsAsync(
-                    invoiceId,
-                    [replacement],
+                var repositorioNota = new EfNotaRepository(contexto);
+                var atualizacao = await repositorioNota.SubstituirItensAsync(
+                    notaId,
+                    [substituto],
                     DateTimeOffset.UtcNow,
                     CancellationToken.None);
 
-                Assert.True(update.IsFailure);
-                Assert.Equal(Errors.InvoicePrintInProgress, update.Error);
+                Assert.True(atualizacao.EhFalha);
+                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, atualizacao.Erro);
             }
 
-            await using (var context = CreateContext(manager))
+            await using (var contexto = CriarContexto(gerenciador))
             {
-                var invoiceRepository = new EfNotaRepository(context);
-                var delete = await invoiceRepository.DeleteAsync(
-                    invoiceId,
+                var repositorioNota = new EfNotaRepository(contexto);
+                var exclusao = await repositorioNota.ExcluirAsync(
+                    notaId,
                     CancellationToken.None);
 
-                Assert.True(delete.IsFailure);
-                Assert.Equal(Errors.InvoicePrintInProgress, delete.Error);
+                Assert.True(exclusao.EhFalha);
+                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, exclusao.Erro);
             }
 
-            var replay = await useCase.ExecuteAsync(
-                invoiceId,
-                key,
+            var replay = await casoUso.ExecutarAsync(
+                notaId,
+                chave,
                 "integration-ambiguous-replay",
                 "Bearer integration-token",
                 CancellationToken.None);
-            var reconciledState = await ReadStateAsync(connectionString, invoiceId, key);
+            var estadoReconciliado = await LerEstadoAsync(stringConexao, notaId, chave);
 
-            Assert.True(replay.IsSuccess);
-            Assert.Equal(StatusNF.Fechada, replay.Value!.Status);
-            Assert.Equal(1, stock.DebitCommitCount);
-            Assert.Equal(1, stock.ReplayCount);
-            Assert.Equal("FECHADA", reconciledState.InvoiceStatus);
-            Assert.Equal("COMPLETED", reconciledState.IdempotencyStatus);
-            Assert.False(reconciledState.LeaseIsActive);
+            Assert.True(replay.EhSucesso);
+            Assert.Equal(StatusNF.Fechada, replay.Valor!.Status);
+            Assert.Equal(1, estoque.ContagemCommitsBaixa);
+            Assert.Equal(1, estoque.ContagemReplays);
+            Assert.Equal("FECHADA", estadoReconciliado.StatusNota);
+            Assert.Equal("COMPLETED", estadoReconciliado.StatusIdempotencia);
+            Assert.False(estadoReconciliado.LeaseAtivo);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
     [PostgresFact]
-    public async Task DifferentKeys_AllowOnlyOneActiveClaimPerInvoice()
+    public async Task ChavesDiferentes_PermitemApenasUmaReservaAtivaPorNota()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var firstKey = $"integration-first-{Guid.NewGuid():N}";
-        var secondKey = $"integration-second-{Guid.NewGuid():N}";
-        var hash = RequestHash(invoiceId);
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var primeiraChave = $"integration-first-{Guid.NewGuid():N}";
+        var segundaChave = $"integration-second-{Guid.NewGuid():N}";
+        var hash = CalcularHashRequisicao(notaId);
+        await SemearNotaAbertaAsync(stringConexao, notaId);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var repository = new NpgsqlImpressaoRepository(manager);
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
 
-            var firstTask = repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                firstKey,
+            var primeiraTarefa = repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                primeiraChave,
                 hash,
                 CancellationToken.None);
-            var secondTask = repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                secondKey,
+            var segundaTarefa = repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                segundaChave,
                 hash,
                 CancellationToken.None);
-            var results = await Task.WhenAll(firstTask, secondTask);
+            var resultados = await Task.WhenAll(primeiraTarefa, segundaTarefa);
 
-            Assert.Single(results, result => result.IsSuccess);
-            var rejected = Assert.Single(results, result => result.IsFailure);
-            Assert.Equal(Errors.IdempotencyInProgress, rejected.Error);
+            Assert.Single(resultados, resultado => resultado.EhSucesso);
+            var rejeitada = Assert.Single(resultados, resultado => resultado.EhFalha);
+            Assert.Equal(ErrosDominio.IdempotenciaEmAndamento, rejeitada.Erro);
 
-            var winnerKey = results[0].IsSuccess ? firstKey : secondKey;
-            var madeRetryable = await repository.MakeClaimRetryableAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                winnerKey,
+            var chaveVencedora = resultados[0].EhSucesso ? primeiraChave : segundaChave;
+            var liberada = await repositorio.LiberarReservaParaRetentativaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chaveVencedora,
                 hash,
                 CancellationToken.None);
-            Assert.True(madeRetryable.IsSuccess);
+            Assert.True(liberada.EhSucesso);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
     [PostgresFact]
-    public async Task Complete_AtomicallyClosesInvoiceAndStoresResponse()
+    public async Task Concluir_FechaNotaAtomicamentoEArmazenaResposta()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var key = $"integration-complete-{Guid.NewGuid():N}";
-        var hash = RequestHash(invoiceId);
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-complete-{Guid.NewGuid():N}";
+        var hash = CalcularHashRequisicao(notaId);
+        await SemearNotaAbertaAsync(stringConexao, notaId);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var repository = new NpgsqlImpressaoRepository(manager);
-            var claimed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
+            var reservada = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
 
-            var completed = await repository.CompleteAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
+            var concluida = await repositorio.ConcluirAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
                 hash,
                 CancellationToken.None);
-            var state = await ReadStateAsync(connectionString, invoiceId, key);
+            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
 
-            Assert.True(claimed.IsSuccess);
-            Assert.True(completed.IsSuccess);
-            Assert.Equal("FECHADA", state.InvoiceStatus);
-            Assert.NotNull(state.ClosedAt);
-            Assert.Equal("COMPLETED", state.IdempotencyStatus);
-            Assert.Equal((short)200, state.ResponseStatus);
-            Assert.True(state.HasResponseBody);
+            Assert.True(reservada.EhSucesso);
+            Assert.True(concluida.EhSucesso);
+            Assert.Equal("FECHADA", estado.StatusNota);
+            Assert.NotNull(estado.FechadaEm);
+            Assert.Equal("COMPLETED", estado.StatusIdempotencia);
+            Assert.Equal((short)200, estado.StatusResposta);
+            Assert.True(estado.PossuiCorpoResposta);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
     [PostgresFact]
-    public async Task DatabaseManager_UsesNeonPoolLimitWithoutStartupIo()
+    public async Task DatabaseManager_UsaLimitePoolNeonSemIoNaInicializacao()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
 
-        await using var manager = DatabaseManager.Create(connectionString);
-        var configured = new NpgsqlConnectionStringBuilder(manager.DataSource.ConnectionString);
+        await using var gerenciador = DatabaseManager.Criar(stringConexao);
+        var configurado = new NpgsqlConnectionStringBuilder(gerenciador.FonteDados.ConnectionString);
 
-        Assert.Equal(5, DatabaseManager.MaximumPoolSize);
-        Assert.Equal(5, configured.MaxPoolSize);
-        Assert.Equal(5, configured.CommandTimeout);
-        Assert.Equal("faturamento-service", configured.ApplicationName);
-        Assert.True(await manager.IsHealthyAsync(CancellationToken.None));
+        Assert.Equal(5, DatabaseManager.TamanhoMaximoPool);
+        Assert.Equal(5, configurado.MaxPoolSize);
+        Assert.Equal(5, configurado.CommandTimeout);
+        Assert.Equal("faturamento-service", configurado.ApplicationName);
+        Assert.True(await gerenciador.EstaSaudavelAsync(CancellationToken.None));
     }
 
     [PostgresFact]
-    public async Task ExpiredIdempotencyKey_CanBeReusedAfterTwentyFourHours()
+    public async Task ChaveIdempotenciaExpirada_PodeSerReutilizadaAposVinteEQuatroHoras()
     {
-        var connectionString = PostgresFactAttribute.GetConnectionString();
-        var invoiceId = Guid.NewGuid();
-        var key = $"integration-expired-{Guid.NewGuid():N}";
-        await SeedOpenInvoiceAsync(connectionString, invoiceId);
-        await SeedExpiredIdempotencyAsync(connectionString, invoiceId, key);
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-expired-{Guid.NewGuid():N}";
+        await SemearNotaAbertaAsync(stringConexao, notaId);
+        await SemearIdempotenciaExpiradaAsync(stringConexao, notaId, chave);
 
         try
         {
-            await using var manager = DatabaseManager.Create(connectionString);
-            var repository = new NpgsqlImpressaoRepository(manager);
-            var claimed = await repository.TryClaimAsync(
-                invoiceId,
-                ImprimirNotaUseCase.IdempotencyScope,
-                key,
-                RequestHash(invoiceId),
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
+            var reservada = await repositorio.TentarReservarAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                CalcularHashRequisicao(notaId),
                 CancellationToken.None);
 
-            Assert.True(claimed.IsSuccess);
-            Assert.False(claimed.Value!.Replayed);
+            Assert.True(reservada.EhSucesso);
+            Assert.False(reservada.Valor!.Reexecutado);
         }
         finally
         {
-            await CleanupInvoiceAsync(connectionString, invoiceId);
+            await LimparNotaAsync(stringConexao, notaId);
         }
     }
 
-    private static async Task SeedOpenInvoiceAsync(string connectionString, Guid invoiceId)
+    private static async Task SemearNotaAbertaAsync(string stringConexao, Guid notaId)
     {
-        const string invoiceSql = """
+        const string sqlNota = """
             INSERT INTO notas_fiscais (id, status)
             VALUES ($1, 'ABERTA');
             """;
-        const string itemSql = """
+        const string sqlItem = """
             INSERT INTO itens_nota_fiscal (
                 id,
                 nota_fiscal_id,
@@ -350,30 +350,30 @@ public sealed class ImpressaoRepositoryIntegrationTests
             VALUES ($1, $2, $3, 'INTEGRATION-SKU', 'Produto de integração', 2);
             """;
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await using (var invoice = new NpgsqlCommand(invoiceSql, connection, transaction))
+        await using var conexao = new NpgsqlConnection(stringConexao);
+        await conexao.OpenAsync();
+        await using var transacao = await conexao.BeginTransactionAsync();
+        await using (var nota = new NpgsqlCommand(sqlNota, conexao, transacao))
         {
-            Add(invoice, NpgsqlDbType.Uuid, invoiceId);
-            await invoice.ExecuteNonQueryAsync();
+            AdicionarParametro(nota, NpgsqlDbType.Uuid, notaId);
+            await nota.ExecuteNonQueryAsync();
         }
 
-        await using (var item = new NpgsqlCommand(itemSql, connection, transaction))
+        await using (var item = new NpgsqlCommand(sqlItem, conexao, transacao))
         {
-            Add(item, NpgsqlDbType.Uuid, Guid.NewGuid());
-            Add(item, NpgsqlDbType.Uuid, invoiceId);
-            Add(item, NpgsqlDbType.Uuid, Guid.NewGuid());
+            AdicionarParametro(item, NpgsqlDbType.Uuid, Guid.NewGuid());
+            AdicionarParametro(item, NpgsqlDbType.Uuid, notaId);
+            AdicionarParametro(item, NpgsqlDbType.Uuid, Guid.NewGuid());
             await item.ExecuteNonQueryAsync();
         }
 
-        await transaction.CommitAsync();
+        await transacao.CommitAsync();
     }
 
-    private static async Task SeedExpiredIdempotencyAsync(
-        string connectionString,
-        Guid invoiceId,
-        string key)
+    private static async Task SemearIdempotenciaExpiradaAsync(
+        string stringConexao,
+        Guid notaId,
+        string chave)
     {
         const string sql = """
             INSERT INTO idempotency_keys (
@@ -397,19 +397,19 @@ public sealed class ImpressaoRepositoryIntegrationTests
             );
             """;
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand(sql, connection);
-        Add(command, NpgsqlDbType.Varchar, ImprimirNotaUseCase.IdempotencyScope);
-        Add(command, NpgsqlDbType.Varchar, key);
-        Add(command, NpgsqlDbType.Uuid, invoiceId);
-        await command.ExecuteNonQueryAsync();
+        await using var conexao = new NpgsqlConnection(stringConexao);
+        await conexao.OpenAsync();
+        await using var comando = new NpgsqlCommand(sql, conexao);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chave);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaId);
+        await comando.ExecuteNonQueryAsync();
     }
 
-    private static async Task<PersistedState> ReadStateAsync(
-        string connectionString,
-        Guid invoiceId,
-        string key)
+    private static async Task<EstadoPersistido> LerEstadoAsync(
+        string stringConexao,
+        Guid notaId,
+        string chave)
     {
         const string sql = """
             SELECT nf.status,
@@ -430,115 +430,115 @@ public sealed class ImpressaoRepositoryIntegrationTests
             WHERE nf.id = $1;
             """;
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand(sql, connection);
-        Add(command, NpgsqlDbType.Uuid, invoiceId);
-        Add(command, NpgsqlDbType.Varchar, ImprimirNotaUseCase.IdempotencyScope);
-        Add(command, NpgsqlDbType.Varchar, key);
-        await using var reader = await command.ExecuteReaderAsync();
-        Assert.True(await reader.ReadAsync());
-        return new PersistedState(
-            reader.GetString(0),
-            reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1),
-            reader.GetString(2),
-            reader.IsDBNull(3) ? null : reader.GetInt16(3),
-            reader.GetBoolean(4),
-            reader.GetBoolean(5));
+        await using var conexao = new NpgsqlConnection(stringConexao);
+        await conexao.OpenAsync();
+        await using var comando = new NpgsqlCommand(sql, conexao);
+        AdicionarParametro(comando, NpgsqlDbType.Uuid, notaId);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, chave);
+        await using var leitor = await comando.ExecuteReaderAsync();
+        Assert.True(await leitor.ReadAsync());
+        return new EstadoPersistido(
+            leitor.GetString(0),
+            leitor.IsDBNull(1) ? null : leitor.GetFieldValue<DateTimeOffset>(1),
+            leitor.GetString(2),
+            leitor.IsDBNull(3) ? null : leitor.GetInt16(3),
+            leitor.GetBoolean(4),
+            leitor.GetBoolean(5));
     }
 
-    private static async Task CleanupInvoiceAsync(string connectionString, Guid invoiceId)
+    private static async Task LimparNotaAsync(string stringConexao, Guid notaId)
     {
-        string[] statements =
+        string[] instrucoes =
         [
             "DELETE FROM idempotency_keys WHERE resource_id = $1;",
             "DELETE FROM itens_nota_fiscal WHERE nota_fiscal_id = $1;",
             "DELETE FROM notas_fiscais WHERE id = $1;",
         ];
 
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        foreach (var statement in statements)
+        await using var conexao = new NpgsqlConnection(stringConexao);
+        await conexao.OpenAsync();
+        await using var transacao = await conexao.BeginTransactionAsync();
+        foreach (var instrucao in instrucoes)
         {
-            await using var command = new NpgsqlCommand(statement, connection, transaction);
-            Add(command, NpgsqlDbType.Uuid, invoiceId);
-            await command.ExecuteNonQueryAsync();
+            await using var comando = new NpgsqlCommand(instrucao, conexao, transacao);
+            AdicionarParametro(comando, NpgsqlDbType.Uuid, notaId);
+            await comando.ExecuteNonQueryAsync();
         }
 
-        await transaction.CommitAsync();
+        await transacao.CommitAsync();
     }
 
-    private static string RequestHash(Guid invoiceId)
+    private static string CalcularHashRequisicao(Guid notaId)
     {
-        var canonical = $"POST\n/notas/{invoiceId:D}/imprimir";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
+        var canonica = $"POST\n/notas/{notaId:D}/imprimir";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonica)))
             .ToLowerInvariant();
     }
 
-    private static void Add(NpgsqlCommand command, NpgsqlDbType type, object value)
+    private static void AdicionarParametro(NpgsqlCommand comando, NpgsqlDbType tipo, object valor)
     {
-        var parameter = command.CreateParameter();
-        parameter.NpgsqlDbType = type;
-        parameter.Value = value;
-        command.Parameters.Add(parameter);
+        var parametro = comando.CreateParameter();
+        parametro.NpgsqlDbType = tipo;
+        parametro.Value = valor;
+        comando.Parameters.Add(parametro);
     }
 
-    private static FaturamentoDbContext CreateContext(DatabaseManager manager)
+    private static FaturamentoDbContext CriarContexto(DatabaseManager gerenciador)
     {
-        var options = new DbContextOptionsBuilder<FaturamentoDbContext>()
-            .UseNpgsql(manager.DataSource, npgsql => npgsql.CommandTimeout(5))
+        var opcoes = new DbContextOptionsBuilder<FaturamentoDbContext>()
+            .UseNpgsql(gerenciador.FonteDados, npgsql => npgsql.CommandTimeout(5))
             .Options;
-        return new FaturamentoDbContext(options);
+        return new FaturamentoDbContext(opcoes);
     }
 
-    private sealed record PersistedState(
-        string InvoiceStatus,
-        DateTimeOffset? ClosedAt,
-        string IdempotencyStatus,
-        short? ResponseStatus,
-        bool HasResponseBody,
-        bool LeaseIsActive);
+    private sealed record EstadoPersistido(
+        string StatusNota,
+        DateTimeOffset? FechadaEm,
+        string StatusIdempotencia,
+        short? StatusResposta,
+        bool PossuiCorpoResposta,
+        bool LeaseAtivo);
 
-    private sealed class CommitThenLoseResponseEstoqueClient : IEstoqueClient
+    private sealed class EstoqueClientCommitERespostaPerdida : IEstoqueClient
     {
-        private BaixaEstoqueRequest? _committedRequest;
+        private BaixaEstoqueRequest? _requisicaoConfirmada;
 
-        public int DebitCommitCount { get; private set; }
+        public int ContagemCommitsBaixa { get; private set; }
 
-        public int ReplayCount { get; private set; }
+        public int ContagemReplays { get; private set; }
 
-        public Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+        public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
             IReadOnlyCollection<Guid> produtoIds,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken) =>
-            Task.FromResult(Result<IReadOnlyList<ProdutoSnapshot>>.Success([]));
+            Task.FromResult(Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]));
 
-        public Task<Result> BaixarAsync(
-            BaixaEstoqueRequest request,
+        public Task<Resultado> BaixarAsync(
+            BaixaEstoqueRequest requisicao,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken)
         {
-            if (_committedRequest is null)
+            if (_requisicaoConfirmada is null)
             {
-                _committedRequest = request;
-                DebitCommitCount++;
-                return Task.FromResult(Result.Failure(Errors.StockTimeout));
+                _requisicaoConfirmada = requisicao;
+                ContagemCommitsBaixa++;
+                return Task.FromResult(Resultado.Falha(ErrosDominio.TempoLimiteEstoque));
             }
 
-            var sameOperation =
-                request.NotaFiscalId == _committedRequest.NotaFiscalId &&
-                request.IdempotencyKey == _committedRequest.IdempotencyKey &&
-                request.Itens.SequenceEqual(_committedRequest.Itens);
-            if (!sameOperation)
+            var mesmaOperacao =
+                requisicao.NotaFiscalId == _requisicaoConfirmada.NotaFiscalId &&
+                requisicao.ChaveIdempotencia == _requisicaoConfirmada.ChaveIdempotencia &&
+                requisicao.Itens.SequenceEqual(_requisicaoConfirmada.Itens);
+            if (!mesmaOperacao)
             {
-                return Task.FromResult(Result.Failure(Errors.StockUnavailable));
+                return Task.FromResult(Resultado.Falha(ErrosDominio.EstoqueIndisponivel));
             }
 
-            ReplayCount++;
-            return Task.FromResult(Result.Success());
+            ContagemReplays++;
+            return Task.FromResult(Resultado.Sucesso());
         }
     }
 }

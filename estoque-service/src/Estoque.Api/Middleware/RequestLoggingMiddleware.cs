@@ -4,40 +4,40 @@ namespace Estoque.Api.Middleware;
 
 public sealed class RequestLoggingMiddleware
 {
-    private readonly RequestDelegate _next;
+    private readonly RequestDelegate _proximo;
     private readonly ILogger<RequestLoggingMiddleware> _logger;
 
-    public RequestLoggingMiddleware(RequestDelegate next, ILogger<RequestLoggingMiddleware> logger)
+    public RequestLoggingMiddleware(RequestDelegate proximo, ILogger<RequestLoggingMiddleware> logger)
     {
-        _next = next;
+        _proximo = proximo;
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext contexto)
     {
-        var startedAt = Stopwatch.GetTimestamp();
+        var iniciadoEm = Stopwatch.GetTimestamp();
 
         try
         {
-            await _next(context).ConfigureAwait(false);
+            await _proximo(contexto).ConfigureAwait(false);
         }
         finally
         {
-            var elapsedMilliseconds = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
-            var requestCancelled = context.RequestAborted.IsCancellationRequested;
-            var statusCode = requestCancelled ? 499 : context.Response.StatusCode;
-            var level = requestCancelled || statusCode >= 500
+            var duracaoMilissegundos = Stopwatch.GetElapsedTime(iniciadoEm).TotalMilliseconds;
+            var requisicaoCancelada = contexto.RequestAborted.IsCancellationRequested;
+            var codigoStatus = requisicaoCancelada ? 499 : contexto.Response.StatusCode;
+            var nivel = requisicaoCancelada || codigoStatus >= 500
                 ? LogLevel.Warning
                 : LogLevel.Information;
             _logger.Log(
-                level,
-                "HTTP request completed. Method={Method} Path={Path} StatusCode={StatusCode} ElapsedMs={ElapsedMs} TraceId={TraceId} Cancelled={Cancelled}",
-                context.Request.Method,
-                context.Request.Path.Value,
-                statusCode,
-                Math.Round(elapsedMilliseconds, 2),
+                nivel,
+                "Requisição HTTP concluída. Method={Method} Path={Path} StatusCode={StatusCode} ElapsedMs={ElapsedMs} TraceId={TraceId} Cancelled={Cancelled}",
+                contexto.Request.Method,
+                contexto.Request.Path.Value,
+                codigoStatus,
+                Math.Round(duracaoMilissegundos, 2),
                 Activity.Current?.TraceId.ToString(),
-                requestCancelled);
+                requisicaoCancelada);
         }
     }
 }

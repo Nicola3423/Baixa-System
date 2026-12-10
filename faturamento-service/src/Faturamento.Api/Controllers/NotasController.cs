@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
-using Faturamento.Api.Contracts;
 using Faturamento.Api.Configuration;
+using Faturamento.Api.Contracts;
 using Faturamento.Api.Errors;
 using Faturamento.Application.DTOs;
 using Faturamento.Application.UseCases;
@@ -8,69 +8,68 @@ using Faturamento.Domain.Common;
 using Faturamento.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using DomainErrors = Faturamento.Domain.Common.Errors;
 
 namespace Faturamento.Api.Controllers;
 
 [ApiController]
 [Authorize]
-[Authorize(Policy = GatewayAuthSettings.PolicyName)]
+[Authorize(Policy = GatewayAuthSettings.NomePolitica)]
 public sealed class NotasController : ControllerBase
 {
-    public const string IdempotencyHeaderName = "Idempotency-Key";
-    public const string ReplayHeaderName = "Idempotency-Replayed";
+    public const string NomeCabecalhoIdempotencia = "Idempotency-Key";
+    public const string NomeCabecalhoReplay = "Idempotency-Replayed";
 
-    private readonly IImprimirNotaUseCase _printUseCase;
-    private readonly NotaUseCases _notaUseCases;
+    private readonly IImprimirNotaUseCase _casoUsoImpressao;
+    private readonly NotaUseCases _casosUsoNota;
 
-    public NotasController(IImprimirNotaUseCase printUseCase, NotaUseCases notaUseCases)
+    public NotasController(IImprimirNotaUseCase casoUsoImpressao, NotaUseCases casosUsoNota)
     {
-        _printUseCase = printUseCase;
-        _notaUseCases = notaUseCases;
+        _casoUsoImpressao = casoUsoImpressao;
+        _casosUsoNota = casosUsoNota;
     }
 
     [HttpPost("/api/notas")]
     [ProducesResponseType(typeof(NotaFiscalDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> Create(
-        [FromBody] CreateNotaRequest request,
+    public async Task<IActionResult> Criar(
+        [FromBody] CriarNotaRequest requisicao,
         CancellationToken cancellationToken)
     {
-        var result = await _notaUseCases.CreateAsync(
-            new CreateNotaCommand(request.Itens?.Select(ToCommand).ToArray()),
+        var resultado = await _casosUsoNota.CriarAsync(
+            new CriarNotaCommand(requisicao.Itens?.Select(ParaComando).ToArray()),
             HttpContext.TraceIdentifier,
-            ReadAuthorization(),
+            LerAutorizacao(),
             cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
-            ? Created($"/api/notas/{result.Value!.Id:D}", result.Value)
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+        return resultado.EhSucesso
+            ? Created($"/api/notas/{resultado.Valor!.Id:D}", resultado.Valor)
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 
     [HttpGet("/api/notas")]
     [ProducesResponseType(typeof(NotaPageDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> List(
-        [FromQuery] string? cursor,
-        [FromQuery, Range(1, NotaUseCases.MaxPageSize)] int limit = NotaUseCases.DefaultPageSize,
+    public async Task<IActionResult> Listar(
+        [FromQuery(Name = "cursor")] string? cursor,
+        [FromQuery(Name = "limit"), Range(1, NotaUseCases.TamanhoMaximoPagina)] int limite = NotaUseCases.TamanhoPadraoPagina,
         CancellationToken cancellationToken = default)
     {
-        var result = await _notaUseCases.ListAsync(
-            new ListNotasQuery(cursor, limit),
+        var resultado = await _casosUsoNota.ListarAsync(
+            new ListarNotasQuery(cursor, limite),
             cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
-            ? Ok(result.Value)
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+        return resultado.EhSucesso
+            ? Ok(resultado.Valor)
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 
     [HttpGet("/api/notas/{id:guid}")]
     [ProducesResponseType(typeof(NotaFiscalDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> ObterPorId(Guid id, CancellationToken cancellationToken)
     {
-        var result = await _notaUseCases.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
-            ? Ok(result.Value)
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+        var resultado = await _casosUsoNota.ObterPorIdAsync(id, cancellationToken).ConfigureAwait(false);
+        return resultado.EhSucesso
+            ? Ok(resultado.Valor)
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 
     [HttpPut("/api/notas/{id:guid}")]
@@ -78,31 +77,31 @@ public sealed class NotasController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Update(
+    public async Task<IActionResult> Atualizar(
         Guid id,
-        [FromBody] UpdateNotaRequest request,
+        [FromBody] AtualizarNotaRequest requisicao,
         CancellationToken cancellationToken)
     {
-        var result = await _notaUseCases.UpdateAsync(
-            new UpdateNotaCommand(id, request.Itens?.Select(ToCommand).ToArray()),
+        var resultado = await _casosUsoNota.AtualizarAsync(
+            new AtualizarNotaCommand(id, requisicao.Itens?.Select(ParaComando).ToArray()),
             HttpContext.TraceIdentifier,
-            ReadAuthorization(),
+            LerAutorizacao(),
             cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
-            ? Ok(result.Value)
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+        return resultado.EhSucesso
+            ? Ok(resultado.Valor)
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 
     [HttpDelete("/api/notas/{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> Excluir(Guid id, CancellationToken cancellationToken)
     {
-        var result = await _notaUseCases.DeleteAsync(id, cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
+        var resultado = await _casosUsoNota.ExcluirAsync(id, cancellationToken).ConfigureAwait(false);
+        return resultado.EhSucesso
             ? NoContent()
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 
     [HttpPost("/notas/{id:guid}/imprimir")]
@@ -116,46 +115,46 @@ public sealed class NotasController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Imprimir(Guid id, CancellationToken cancellationToken)
     {
-        if (!Request.Headers.TryGetValue(IdempotencyHeaderName, out var keyValues))
+        if (!Request.Headers.TryGetValue(NomeCabecalhoIdempotencia, out var valoresChave))
         {
-            return ApiProblemDetails.FromError(HttpContext, DomainErrors.RequiredIdempotencyKey);
+            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaObrigatoria);
         }
 
-        if (keyValues.Count != 1 ||
-            string.IsNullOrWhiteSpace(keyValues[0]) ||
-            keyValues[0]!.Trim().Length > ImprimirNotaUseCase.IdempotencyKeyMaxLength)
+        if (valoresChave.Count != 1 ||
+            string.IsNullOrWhiteSpace(valoresChave[0]) ||
+            valoresChave[0]!.Trim().Length > ImprimirNotaUseCase.TamanhoMaximoChaveIdempotencia)
         {
-            return ApiProblemDetails.FromError(HttpContext, DomainErrors.InvalidIdempotencyKey);
+            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaInvalida);
         }
 
-        var result = await _printUseCase.ExecuteAsync(
+        var resultado = await _casoUsoImpressao.ExecutarAsync(
             id,
-            keyValues[0],
+            valoresChave[0],
             HttpContext.TraceIdentifier,
-            ReadAuthorization(),
+            LerAutorizacao(),
             cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
+        if (resultado.EhFalha)
         {
-            return ApiProblemDetails.FromError(HttpContext, result.Error);
+            return ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
         }
 
-        if (result.Value!.Replayed)
+        if (resultado.Valor!.Reexecutado)
         {
-            Response.Headers[ReplayHeaderName] = "true";
+            Response.Headers[NomeCabecalhoReplay] = "true";
         }
 
         return Ok(new ImprimirNotaResponse(
-            result.Value.Id,
-            result.Value.Numero,
-            result.Value.Status.ToDatabaseValue(),
-            result.Value.FechadaAt));
+            resultado.Valor.Id,
+            resultado.Valor.Numero,
+            resultado.Valor.Status.ParaValorBanco(),
+            resultado.Valor.FechadaEm));
     }
 
-    private static NotaItemCommand ToCommand(NotaItemRequest item) => new(
+    private static NotaItemCommand ParaComando(ItemNotaRequest item) => new(
         item.ProdutoId,
         item.Quantidade);
 
-    private string? ReadAuthorization() => Request.Headers.Authorization.Count == 1
+    private string? LerAutorizacao() => Request.Headers.Authorization.Count == 1
         ? Request.Headers.Authorization[0]
         : null;
 }

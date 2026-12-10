@@ -9,29 +9,28 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using DomainErrors = Estoque.Domain.Common.Errors;
 
 namespace Estoque.Api.Tests;
 
 public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
 {
-    public const string Issuer = "test-issuer";
-    public const string Audience = "test-audience";
-    public const string Secret = "test-secret-with-at-least-thirty-two-bytes-123456";
-    public const string BillingServiceToken = "test-billing-service-token-with-32-bytes-123456";
-    public const string GatewayServiceToken = "test-gateway-service-token-with-32-bytes-123456";
+    public const string Emissor = "test-issuer";
+    public const string Audiencia = "test-audience";
+    public const string Segredo = "test-secret-with-at-least-thirty-two-bytes-123456";
+    public const string TokenServicoFaturamento = "test-billing-service-token-with-32-bytes-123456";
+    public const string TokenServicoGateway = "test-gateway-service-token-with-32-bytes-123456";
 
-    public FakeProdutoRepository Repository { get; } = new();
-    public FakeBaixaEstoqueRepository BaixaRepository { get; } = new();
-    public FakeDatabaseProbe DatabaseProbe { get; } = new();
-    public FakeRedisProbe RedisProbe { get; } = new();
+    public RepositorioProdutoFalso Repositorio { get; } = new();
+    public RepositorioBaixaEstoqueFalso RepositorioBaixa { get; } = new();
+    public SondaBancoFalsa SondaBanco { get; } = new();
+    public SondaRedisFalsa SondaRedis { get; } = new();
 
-    public void ResetFakes()
+    public void ReiniciarFalsos()
     {
-        Repository.Reset();
-        BaixaRepository.Reset();
-        DatabaseProbe.Reset();
-        RedisProbe.Reset();
+        Repositorio.Reiniciar();
+        RepositorioBaixa.Reiniciar();
+        SondaBanco.Reiniciar();
+        SondaRedis.Reiniciar();
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -40,182 +39,182 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:Postgres",
             "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test");
         builder.UseSetting("Redis:ConnectionString", "127.0.0.1:1,abortConnect=false");
-        builder.UseSetting("Jwt:Issuer", Issuer);
-        builder.UseSetting("Jwt:Audience", Audience);
-        builder.UseSetting("Jwt:Secret", Secret);
+        builder.UseSetting("Jwt:Issuer", Emissor);
+        builder.UseSetting("Jwt:Audience", Audiencia);
+        builder.UseSetting("Jwt:Secret", Segredo);
         builder.UseSetting("Jwt:ClockSkewSeconds", "0");
-        builder.UseSetting("ServiceAuth:BillingToken", BillingServiceToken);
-        builder.UseSetting("GATEWAY_SERVICE_TOKEN", GatewayServiceToken);
-        builder.ConfigureAppConfiguration((_, configuration) =>
+        builder.UseSetting("ServiceAuth:BillingToken", TokenServicoFaturamento);
+        builder.UseSetting("GATEWAY_SERVICE_TOKEN", TokenServicoGateway);
+        builder.ConfigureAppConfiguration((_, configuracao) =>
         {
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            configuracao.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Postgres"] =
                     "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test",
                 ["Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
-                ["Jwt:Issuer"] = Issuer,
-                ["Jwt:Audience"] = Audience,
-                ["Jwt:Secret"] = Secret,
+                ["Jwt:Issuer"] = Emissor,
+                ["Jwt:Audience"] = Audiencia,
+                ["Jwt:Secret"] = Segredo,
                 ["Jwt:ClockSkewSeconds"] = "0",
-                ["ServiceAuth:BillingToken"] = BillingServiceToken,
-                ["GATEWAY_SERVICE_TOKEN"] = GatewayServiceToken,
+                ["ServiceAuth:BillingToken"] = TokenServicoFaturamento,
+                ["GATEWAY_SERVICE_TOKEN"] = TokenServicoGateway,
             });
         });
-        builder.ConfigureTestServices(services =>
+        builder.ConfigureTestServices(servicos =>
         {
-            services.RemoveAll<IProdutoRepository>();
-            services.RemoveAll<IEstoqueBaixaRepository>();
-            services.RemoveAll<IDatabaseReadinessProbe>();
-            services.RemoveAll<IRedisReadinessProbe>();
-            services.AddSingleton<IProdutoRepository>(Repository);
-            services.AddSingleton<IEstoqueBaixaRepository>(BaixaRepository);
-            services.AddSingleton<IDatabaseReadinessProbe>(DatabaseProbe);
-            services.AddSingleton<IRedisReadinessProbe>(RedisProbe);
+            servicos.RemoveAll<IProdutoRepository>();
+            servicos.RemoveAll<IEstoqueBaixaRepository>();
+            servicos.RemoveAll<IDatabaseReadinessProbe>();
+            servicos.RemoveAll<IRedisReadinessProbe>();
+            servicos.AddSingleton<IProdutoRepository>(Repositorio);
+            servicos.AddSingleton<IEstoqueBaixaRepository>(RepositorioBaixa);
+            servicos.AddSingleton<IDatabaseReadinessProbe>(SondaBanco);
+            servicos.AddSingleton<IRedisReadinessProbe>(SondaRedis);
         });
     }
 }
 
-public sealed class FakeBaixaEstoqueRepository : IEstoqueBaixaRepository
+public sealed class RepositorioBaixaEstoqueFalso : IEstoqueBaixaRepository
 {
-    public Result<BaixaEstoqueResultado>? ResultToReturn { get; set; }
-    public Guid? LastOperationId { get; private set; }
-    public string? LastIdempotencyKey { get; private set; }
-    public IReadOnlyList<BaixaEstoqueItem>? LastItems { get; private set; }
+    public Resultado<BaixaEstoqueResultado>? ResultadoRetornar { get; set; }
+    public Guid? UltimoIdOperacao { get; private set; }
+    public string? UltimaChaveIdempotencia { get; private set; }
+    public IReadOnlyList<BaixaEstoqueItem>? UltimosItens { get; private set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        ResultToReturn = null;
-        LastOperationId = null;
-        LastIdempotencyKey = null;
-        LastItems = null;
+        ResultadoRetornar = null;
+        UltimoIdOperacao = null;
+        UltimaChaveIdempotencia = null;
+        UltimosItens = null;
     }
 
-    public Task<Result<BaixaEstoqueResultado>> DebitBatchAsync(
+    public Task<Resultado<BaixaEstoqueResultado>> BaixarEmLoteAsync(
         Guid operacaoId,
-        string idempotencyKey,
-        string requestHash,
+        string chaveIdempotencia,
+        string hashRequisicao,
         IReadOnlyList<BaixaEstoqueItem> itens,
         CancellationToken cancellationToken)
     {
-        LastOperationId = operacaoId;
-        LastIdempotencyKey = idempotencyKey;
-        LastItems = itens;
-        var receipt = new BaixaEstoqueResultado(
+        UltimoIdOperacao = operacaoId;
+        UltimaChaveIdempotencia = chaveIdempotencia;
+        UltimosItens = itens;
+        var comprovante = new BaixaEstoqueResultado(
             operacaoId,
             itens.Select(item => new BaixaEstoqueItemResultado(
                 item.ProdutoId,
                 10 - item.Quantidade,
                 2)).ToArray(),
-            Replayed: false);
+            Reexecutado: false);
         return Task.FromResult(
-            ResultToReturn ?? Result<BaixaEstoqueResultado>.Success(receipt));
+            ResultadoRetornar ?? Resultado<BaixaEstoqueResultado>.Sucesso(comprovante));
     }
 }
 
-public sealed class FakeProdutoRepository : IProdutoRepository
+public sealed class RepositorioProdutoFalso : IProdutoRepository
 {
-    public Produto? CreatedProduct { get; private set; }
-    public Error? CreateError { get; set; }
-    public Result<Produto> GetResult { get; set; } =
-        Result<Produto>.Failure(DomainErrors.ProductNotFound);
-    public Result<Produto> UpdateResult { get; set; } =
-        Result<Produto>.Failure(DomainErrors.ProductNotFound);
-    public Result<Produto> UpdateSaldoResult { get; set; } =
-        Result<Produto>.Failure(DomainErrors.ProductNotFound);
-    public Result<IReadOnlyList<Produto>> ResolveResult { get; set; } =
-        Result<IReadOnlyList<Produto>>.Success([]);
-    public Result DeleteResult { get; set; } = Result.Failure(DomainErrors.ProductNotFound);
-    public IReadOnlyCollection<Guid>? LastResolvedIds { get; private set; }
+    public Produto? ProdutoCriado { get; private set; }
+    public Erro? ErroCriacao { get; set; }
+    public Resultado<Produto> ResultadoBusca { get; set; } =
+        Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+    public Resultado<Produto> ResultadoAtualizacao { get; set; } =
+        Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+    public Resultado<Produto> ResultadoAtualizacaoSaldo { get; set; } =
+        Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+    public Resultado<IReadOnlyList<Produto>> ResultadoResolucao { get; set; } =
+        Resultado<IReadOnlyList<Produto>>.Sucesso([]);
+    public Resultado ResultadoExclusao { get; set; } = Resultado.Falha(ErrosDominio.ProdutoNaoEncontrado);
+    public IReadOnlyCollection<Guid>? UltimosIdsResolvidos { get; private set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        CreatedProduct = null;
-        CreateError = null;
-        GetResult = Result<Produto>.Failure(DomainErrors.ProductNotFound);
-        UpdateResult = Result<Produto>.Failure(DomainErrors.ProductNotFound);
-        UpdateSaldoResult = Result<Produto>.Failure(DomainErrors.ProductNotFound);
-        ResolveResult = Result<IReadOnlyList<Produto>>.Success([]);
-        DeleteResult = Result.Failure(DomainErrors.ProductNotFound);
-        LastResolvedIds = null;
+        ProdutoCriado = null;
+        ErroCriacao = null;
+        ResultadoBusca = Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+        ResultadoAtualizacao = Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+        ResultadoAtualizacaoSaldo = Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado);
+        ResultadoResolucao = Resultado<IReadOnlyList<Produto>>.Sucesso([]);
+        ResultadoExclusao = Resultado.Falha(ErrosDominio.ProdutoNaoEncontrado);
+        UltimosIdsResolvidos = null;
     }
 
-    public Task<Result<Produto>> CreateAsync(Produto produto, CancellationToken cancellationToken)
+    public Task<Resultado<Produto>> CriarAsync(Produto produto, CancellationToken cancellationToken)
     {
-        CreatedProduct = produto;
-        return Task.FromResult(CreateError is null
-            ? Result<Produto>.Success(produto)
-            : Result<Produto>.Failure(CreateError));
+        ProdutoCriado = produto;
+        return Task.FromResult(ErroCriacao is null
+            ? Resultado<Produto>.Sucesso(produto)
+            : Resultado<Produto>.Falha(ErroCriacao));
     }
 
-    public Task<Result<Produto>> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
-        Task.FromResult(GetResult);
+    public Task<Resultado<Produto>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken) =>
+        Task.FromResult(ResultadoBusca);
 
-    public Task<Result<IReadOnlyList<Produto>>> ResolveActiveByIdsAsync(
+    public Task<Resultado<IReadOnlyList<Produto>>> ResolverAtivosPorIdsAsync(
         IReadOnlyCollection<Guid> ids,
         CancellationToken cancellationToken)
     {
-        LastResolvedIds = ids.ToArray();
-        return Task.FromResult(ResolveResult);
+        UltimosIdsResolvidos = ids.ToArray();
+        return Task.FromResult(ResultadoResolucao);
     }
 
-    public Task<Result<IReadOnlyList<Produto>>> ListActiveAsync(
-        ProdutoCodigo? afterCodigo,
-        int take,
+    public Task<Resultado<IReadOnlyList<Produto>>> ListarAtivosAsync(
+        ProdutoCodigo? aposCodigo,
+        int quantidade,
         CancellationToken cancellationToken) =>
-        Task.FromResult(Result<IReadOnlyList<Produto>>.Success([]));
+        Task.FromResult(Resultado<IReadOnlyList<Produto>>.Sucesso([]));
 
-    public Task<Result<Produto>> UpdateDetailsAsync(
+    public Task<Resultado<Produto>> AtualizarDetalhesAsync(
         Guid id,
         ProdutoCodigo codigo,
         ProdutoDescricao descricao,
-        long expectedVersion,
+        long versaoEsperada,
         CancellationToken cancellationToken) =>
-        Task.FromResult(UpdateResult);
+        Task.FromResult(ResultadoAtualizacao);
 
-    public Task<Result<Produto>> UpdateSaldoAsync(
+    public Task<Resultado<Produto>> AtualizarSaldoAsync(
         Guid id,
-        long expectedVersion,
+        long versaoEsperada,
         int quantidade,
         CancellationToken cancellationToken) =>
-        Task.FromResult(UpdateSaldoResult);
+        Task.FromResult(ResultadoAtualizacaoSaldo);
 
-    public Task<Result> SoftDeleteAsync(
+    public Task<Resultado> ExcluirLogicamenteAsync(
         Guid id,
-        long expectedVersion,
+        long versaoEsperada,
         CancellationToken cancellationToken) =>
-        Task.FromResult(DeleteResult);
+        Task.FromResult(ResultadoExclusao);
 }
 
-public sealed class FakeDatabaseProbe : IDatabaseReadinessProbe
+public sealed class SondaBancoFalsa : IDatabaseReadinessProbe
 {
-    public bool IsReady { get; set; } = true;
-    public Exception? ExceptionToThrow { get; set; }
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoLancar { get; set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        IsReady = true;
-        ExceptionToThrow = null;
+        EstaPronto = true;
+        ExcecaoLancar = null;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        ExceptionToThrow is null
-            ? Task.FromResult(IsReady)
-            : Task.FromException<bool>(ExceptionToThrow);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoLancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoLancar);
 }
 
-public sealed class FakeRedisProbe : IRedisReadinessProbe
+public sealed class SondaRedisFalsa : IRedisReadinessProbe
 {
-    public bool IsReady { get; set; } = true;
-    public Exception? ExceptionToThrow { get; set; }
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoLancar { get; set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        IsReady = true;
-        ExceptionToThrow = null;
+        EstaPronto = true;
+        ExcecaoLancar = null;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        ExceptionToThrow is null
-            ? Task.FromResult(IsReady)
-            : Task.FromException<bool>(ExceptionToThrow);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoLancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoLancar);
 }

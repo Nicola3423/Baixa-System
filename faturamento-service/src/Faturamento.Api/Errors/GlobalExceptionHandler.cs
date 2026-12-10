@@ -20,7 +20,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             exception is OperationCanceledException)
         {
             _logger.LogInformation(
-                "Request cancelled by client. Method={Method} Path={Path}",
+                "Requisição cancelada pelo cliente. Method={Method} Path={Path}",
                 httpContext.Request.Method,
                 httpContext.Request.Path.Value);
             return true;
@@ -28,11 +28,11 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
 
         _logger.LogError(
             exception,
-            "Unhandled exception. Method={Method} Path={Path}",
+            "Exceção não tratada. Method={Method} Path={Path}",
             httpContext.Request.Method,
             httpContext.Request.Path.Value);
 
-        await ApiProblemDetails.WriteAsync(
+        await ApiProblemDetails.EscreverAsync(
             httpContext,
             StatusCodes.Status500InternalServerError,
             "Erro interno",

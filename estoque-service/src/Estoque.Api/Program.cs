@@ -19,39 +19,39 @@ using OpenTelemetry.Trace;
 
 if (args is ["--healthcheck"])
 {
-    return await RunContainerHealthCheckAsync().ConfigureAwait(false);
+    return await ExecutarHealthCheckContainerAsync().ConfigureAwait(false);
 }
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Logging.ClearProviders();
-builder.Logging.AddJsonConsole(options =>
+builder.Logging.AddJsonConsole(opcoes =>
 {
-    options.IncludeScopes = true;
-    options.TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
-    options.UseUtcTimestamp = true;
+    opcoes.IncludeScopes = true;
+    opcoes.TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
+    opcoes.UseUtcTimestamp = true;
 });
 
-var postgresConnectionString = builder.Configuration.GetConnectionString("Postgres")
-    ?? throw new InvalidOperationException("ConnectionStrings:Postgres is required.");
-var redisConnectionString = builder.Configuration["Redis:ConnectionString"]
-    ?? throw new InvalidOperationException("Redis:ConnectionString is required.");
-var jwt = JwtSettings.FromConfiguration(builder.Configuration, builder.Environment);
-var gatewayAuth = GatewayAuthSettings.FromConfiguration(
+var stringConexaoPostgres = builder.Configuration.GetConnectionString("Postgres")
+    ?? throw new InvalidOperationException("ConnectionStrings:Postgres é obrigatório.");
+var stringConexaoRedis = builder.Configuration["Redis:ConnectionString"]
+    ?? throw new InvalidOperationException("Redis:ConnectionString é obrigatório.");
+var jwt = JwtSettings.DaConfiguracao(builder.Configuration, builder.Environment);
+var autenticacaoGateway = GatewayAuthSettings.DaConfiguracao(
     builder.Configuration,
     builder.Environment);
-var serviceAuth = ServiceAuthSettings.FromConfiguration(
+var autenticacaoServico = ServiceAuthSettings.DaConfiguracao(
     builder.Configuration,
     builder.Environment);
-var otlpEndpoint = ResolveOptionalOtlpEndpoint(builder.Configuration);
+var endpointOtlp = ResolverEndpointOtlpOpcional(builder.Configuration);
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton(_ => DatabaseManager.Create(postgresConnectionString));
-builder.Services.AddDbContext<EstoqueDbContext>((services, options) =>
-    options.UseNpgsql(
-        services.GetRequiredService<DatabaseManager>().DataSource,
+builder.Services.AddSingleton(_ => DatabaseManager.Criar(stringConexaoPostgres));
+builder.Services.AddDbContext<EstoqueDbContext>((servicos, opcoes) =>
+    opcoes.UseNpgsql(
+        servicos.GetRequiredService<DatabaseManager>().FonteDados,
         postgres => postgres.CommandTimeout(5)));
-builder.Services.AddSingleton(_ => new RedisConnectionManager(redisConnectionString));
+builder.Services.AddSingleton(_ => new RedisConnectionManager(stringConexaoRedis));
 builder.Services.AddScoped<IProdutoRepository, EfProdutoRepository>();
 builder.Services.AddScoped<IEstoqueBaixaRepository, EfEstoqueBaixaRepository>();
 builder.Services.AddScoped<ProdutoUseCases>();
@@ -63,53 +63,53 @@ builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services
     .AddControllers()
-    .ConfigureApiBehaviorOptions(options =>
+    .ConfigureApiBehaviorOptions(opcoes =>
     {
-        options.InvalidModelStateResponseFactory = context =>
-            ApiProblemDetails.FromModelState(context.HttpContext, context.ModelState);
+        opcoes.InvalidModelStateResponseFactory = contexto =>
+            ApiProblemDetails.DoModelState(contexto.HttpContext, contexto.ModelState);
     });
 
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+    .AddJwtBearer(opcoes =>
     {
-        options.MapInboundClaims = false;
-        options.SaveToken = false;
-        options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
-        options.TokenValidationParameters = new TokenValidationParameters
+        opcoes.MapInboundClaims = false;
+        opcoes.SaveToken = false;
+        opcoes.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+        opcoes.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret)),
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Segredo)),
             ValidateIssuer = true,
-            ValidIssuer = jwt.Issuer,
+            ValidIssuer = jwt.Emissor,
             ValidateAudience = true,
-            ValidAudience = jwt.Audience,
+            ValidAudience = jwt.Audiencia,
             ValidateLifetime = true,
             RequireExpirationTime = true,
             RequireSignedTokens = true,
-            ClockSkew = jwt.ClockSkew,
+            ClockSkew = jwt.ToleranciaRelogio,
             ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
         };
-        options.Events = new JwtBearerEvents
+        opcoes.Events = new JwtBearerEvents
         {
-            OnChallenge = async context =>
+            OnChallenge = async contexto =>
             {
-                if (context.Response.HasStarted)
+                if (contexto.Response.HasStarted)
                 {
                     return;
                 }
 
-                context.HandleResponse();
-                context.Response.Headers.WWWAuthenticate = "Bearer";
-                await ApiProblemDetails.WriteAsync(
-                    context.HttpContext,
+                contexto.HandleResponse();
+                contexto.Response.Headers.WWWAuthenticate = "Bearer";
+                await ApiProblemDetails.EscreverAsync(
+                    contexto.HttpContext,
                     StatusCodes.Status401Unauthorized,
                     "Não autenticado",
                     "Um Bearer token válido é necessário para acessar este recurso.",
                     "auth.unauthorized").ConfigureAwait(false);
             },
-            OnForbidden = context => ApiProblemDetails.WriteAsync(
-                context.HttpContext,
+            OnForbidden = contexto => ApiProblemDetails.EscreverAsync(
+                contexto.HttpContext,
                 StatusCodes.Status403Forbidden,
                 "Acesso negado",
                 "O token não possui permissão para acessar este recurso.",
@@ -117,57 +117,57 @@ builder.Services
         };
     });
 
-builder.Services.AddAuthorization(options =>
+builder.Services.AddAuthorization(opcoes =>
 {
-    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+    opcoes.FallbackPolicy = new AuthorizationPolicyBuilder()
         .RequireAuthenticatedUser()
         .Build();
-    options.AddPolicy(ServiceAuthSettings.BillingPolicy, policy =>
+    opcoes.AddPolicy(ServiceAuthSettings.PoliticaFaturamento, politica =>
     {
-        policy.RequireAuthenticatedUser();
-        policy.RequireAssertion(serviceAuth.Matches);
+        politica.RequireAuthenticatedUser();
+        politica.RequireAssertion(autenticacaoServico.Corresponde);
     });
-    options.AddPolicy(GatewayAuthSettings.PolicyName, policy =>
-        policy.RequireAssertion(gatewayAuth.Matches));
+    opcoes.AddPolicy(GatewayAuthSettings.NomePolitica, politica =>
+        politica.RequireAssertion(autenticacaoGateway.Corresponde));
 });
 
 builder.Services.AddOpenTelemetry()
-    .ConfigureResource(resource => resource.AddService("estoque-service"))
-    .WithTracing(tracing =>
+    .ConfigureResource(recurso => recurso.AddService("estoque-service"))
+    .WithTracing(rastreamento =>
     {
-        tracing
-            .AddAspNetCoreInstrumentation(options =>
-                options.Filter = context => context.Request.Path != "/metrics")
+        rastreamento
+            .AddAspNetCoreInstrumentation(opcoes =>
+                opcoes.Filter = contexto => contexto.Request.Path != "/metrics")
             .AddHttpClientInstrumentation()
             .AddNpgsql();
-        if (otlpEndpoint is not null)
+        if (endpointOtlp is not null)
         {
-            tracing.AddOtlpExporter(options => options.Endpoint = otlpEndpoint);
+            rastreamento.AddOtlpExporter(opcoes => opcoes.Endpoint = endpointOtlp);
         }
     })
-    .WithMetrics(metrics =>
+    .WithMetrics(metricas =>
     {
-        metrics
+        metricas
             .AddAspNetCoreInstrumentation()
             .AddMeter("Npgsql")
             .AddPrometheusExporter();
-        if (otlpEndpoint is not null)
+        if (endpointOtlp is not null)
         {
-            metrics.AddOtlpExporter(options => options.Endpoint = otlpEndpoint);
+            metricas.AddOtlpExporter(opcoes => opcoes.Endpoint = endpointOtlp);
         }
     });
 
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-builder.Services.AddCors(options =>
+var origensPermitidas = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+builder.Services.AddCors(opcoes =>
 {
-    options.AddDefaultPolicy(policy =>
+    opcoes.AddDefaultPolicy(politica =>
     {
-        if (allowedOrigins.Length > 0)
+        if (origensPermitidas.Length > 0)
         {
-            policy.WithOrigins(allowedOrigins)
+            politica.WithOrigins(origensPermitidas)
                 .AllowAnyHeader()
                 .AllowAnyMethod()
-                .WithExposedHeaders(CorrelationIdMiddleware.HeaderName);
+                .WithExposedHeaders(CorrelationIdMiddleware.NomeCabecalho);
         }
     });
 });
@@ -177,15 +177,15 @@ var app = builder.Build();
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<RequestLoggingMiddleware>();
 app.UseExceptionHandler();
-app.UseStatusCodePages(async statusContext =>
+app.UseStatusCodePages(async contextoStatus =>
 {
-    var response = statusContext.HttpContext.Response;
-    if (response.HasStarted || response.ContentLength.HasValue || !string.IsNullOrEmpty(response.ContentType))
+    var resposta = contextoStatus.HttpContext.Response;
+    if (resposta.HasStarted || resposta.ContentLength.HasValue || !string.IsNullOrEmpty(resposta.ContentType))
     {
         return;
     }
 
-    var (title, detail, errorCode) = response.StatusCode switch
+    var (titulo, detalhe, codigoErro) = resposta.StatusCode switch
     {
         StatusCodes.Status404NotFound =>
             ("Rota não encontrada", "A rota solicitada não existe.", "route.not_found"),
@@ -194,33 +194,33 @@ app.UseStatusCodePages(async statusContext =>
         _ => ("Falha na requisição", "A requisição não pôde ser processada.", "request.failed"),
     };
 
-    await ApiProblemDetails.WriteAsync(
-        statusContext.HttpContext,
-        response.StatusCode,
-        title,
-        detail,
-        errorCode).ConfigureAwait(false);
+    await ApiProblemDetails.EscreverAsync(
+        contextoStatus.HttpContext,
+        resposta.StatusCode,
+        titulo,
+        detalhe,
+        codigoErro).ConfigureAwait(false);
 });
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 app.MapPrometheusScrapingEndpoint()
-    .RequireAuthorization(GatewayAuthSettings.PolicyName);
+    .RequireAuthorization(GatewayAuthSettings.NomePolitica);
 
 app.Run();
 
 return 0;
 
-static async Task<int> RunContainerHealthCheckAsync()
+static async Task<int> ExecutarHealthCheckContainerAsync()
 {
     try
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-        using var response = await client.GetAsync(
+        using var cliente = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        using var resposta = await cliente.GetAsync(
             "http://127.0.0.1:8080/health",
             HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-        return response.IsSuccessStatusCode ? 0 : 1;
+        return resposta.IsSuccessStatusCode ? 0 : 1;
     }
     catch (HttpRequestException)
     {
@@ -232,19 +232,19 @@ static async Task<int> RunContainerHealthCheckAsync()
     }
 }
 
-static Uri? ResolveOptionalOtlpEndpoint(IConfiguration configuration)
+static Uri? ResolverEndpointOtlpOpcional(IConfiguration configuracao)
 {
-    var value = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
-    if (string.IsNullOrWhiteSpace(value))
+    var valor = configuracao["OTEL_EXPORTER_OTLP_ENDPOINT"];
+    if (string.IsNullOrWhiteSpace(valor))
     {
         return null;
     }
 
-    if (!Uri.TryCreate(value, UriKind.Absolute, out var endpoint) ||
+    if (!Uri.TryCreate(valor, UriKind.Absolute, out var endpoint) ||
         (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
     {
         throw new InvalidOperationException(
-            "OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute HTTP or HTTPS URL.");
+            "OTEL_EXPORTER_OTLP_ENDPOINT deve ser uma URL HTTP ou HTTPS absoluta.");
     }
 
     return endpoint;

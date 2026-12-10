@@ -5,9 +5,9 @@ namespace Faturamento.Application.DTOs;
 /// <summary>
 /// Resultado da operação de impressão e fechamento de nota fiscal.
 /// </summary>
-public sealed record ImprimirNotaResult(
+public sealed record ImprimirNotaResultado(
     Guid Id,
     long Numero,
     StatusNF Status,
-    DateTimeOffset? FechadaAt,
-    bool Replayed);
+    DateTimeOffset? FechadaEm,
+    bool Reexecutado);

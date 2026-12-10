@@ -10,104 +10,104 @@ namespace Estoque.Application.UseCases;
 
 public sealed class BaixaEstoqueUseCases
 {
-    public const int MaximumIdempotencyKeyLength = 255;
+    public const int TamanhoMaximoChaveIdempotencia = 255;
 
-    private readonly IEstoqueBaixaRepository _repository;
+    private readonly IEstoqueBaixaRepository _repositorio;
 
-    public BaixaEstoqueUseCases(IEstoqueBaixaRepository repository)
+    public BaixaEstoqueUseCases(IEstoqueBaixaRepository repositorio)
     {
-        _repository = repository;
+        _repositorio = repositorio;
     }
 
-    public async Task<Result<BaixaEstoqueDto>> ExecuteAsync(
-        BaixaEstoqueCommand command,
+    public async Task<Resultado<BaixaEstoqueDto>> ExecutarAsync(
+        BaixaEstoqueCommand comando,
         CancellationToken cancellationToken)
     {
-        if (command.OperacaoId == Guid.Empty)
+        if (comando.OperacaoId == Guid.Empty)
         {
-            return Result<BaixaEstoqueDto>.Failure(Errors.InvalidOperationId);
+            return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.IdOperacaoInvalido);
         }
 
-        if (!IsValidIdempotencyKey(command.IdempotencyKey))
+        if (!ChaveIdempotenciaValida(comando.ChaveIdempotencia))
         {
-            return Result<BaixaEstoqueDto>.Failure(Errors.InvalidIdempotencyKey);
+            return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.ChaveIdempotenciaInvalida);
         }
 
-        if (command.Itens is null || command.Itens.Count == 0)
+        if (comando.Itens is null || comando.Itens.Count == 0)
         {
-            return Result<BaixaEstoqueDto>.Failure(Errors.EmptyDebitItems);
+            return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.ItensBaixaVazios);
         }
 
-        var quantities = new Dictionary<Guid, long>();
-        foreach (var item in command.Itens)
+        var quantidades = new Dictionary<Guid, long>();
+        foreach (var item in comando.Itens)
         {
             if (item.ProdutoId == Guid.Empty)
             {
-                return Result<BaixaEstoqueDto>.Failure(Errors.InvalidProductId);
+                return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.IdProdutoInvalido);
             }
 
             if (item.Quantidade <= 0)
             {
-                return Result<BaixaEstoqueDto>.Failure(Errors.InvalidDebitQuantity);
+                return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.QuantidadeBaixaInvalida);
             }
 
-            quantities.TryGetValue(item.ProdutoId, out var accumulated);
-            var total = accumulated + item.Quantidade;
+            quantidades.TryGetValue(item.ProdutoId, out var acumulado);
+            var total = acumulado + item.Quantidade;
             if (total > int.MaxValue)
             {
-                return Result<BaixaEstoqueDto>.Failure(Errors.InvalidDebitQuantity);
+                return Resultado<BaixaEstoqueDto>.Falha(ErrosDominio.QuantidadeBaixaInvalida);
             }
 
-            quantities[item.ProdutoId] = total;
+            quantidades[item.ProdutoId] = total;
         }
 
-        var normalizedItems = quantities
-            .OrderBy(pair => pair.Key)
-            .Select(pair => new BaixaEstoqueItem(pair.Key, checked((int)pair.Value)))
+        var itensNormalizados = quantidades
+            .OrderBy(par => par.Key)
+            .Select(par => new BaixaEstoqueItem(par.Key, checked((int)par.Value)))
             .ToArray();
-        var requestHash = ComputeRequestHash(command.OperacaoId, normalizedItems);
+        var hashRequisicao = CalcularHashRequisicao(comando.OperacaoId, itensNormalizados);
 
-        var result = await _repository.DebitBatchAsync(
-            command.OperacaoId,
-            command.IdempotencyKey!,
-            requestHash,
-            normalizedItems,
+        var resultado = await _repositorio.BaixarEmLoteAsync(
+            comando.OperacaoId,
+            comando.ChaveIdempotencia!,
+            hashRequisicao,
+            itensNormalizados,
             cancellationToken).ConfigureAwait(false);
 
-        return result.IsSuccess
-            ? Result<BaixaEstoqueDto>.Success(Map(result.Value!))
-            : Result<BaixaEstoqueDto>.Failure(result.Error);
+        return resultado.EhSucesso
+            ? Resultado<BaixaEstoqueDto>.Sucesso(Mapear(resultado.Valor!))
+            : Resultado<BaixaEstoqueDto>.Falha(resultado.Erro);
     }
 
-    private static bool IsValidIdempotencyKey(string? value) =>
-        !string.IsNullOrWhiteSpace(value) &&
-        value.Length <= MaximumIdempotencyKeyLength &&
-        !value.Any(char.IsControl);
+    private static bool ChaveIdempotenciaValida(string? valor) =>
+        !string.IsNullOrWhiteSpace(valor) &&
+        valor.Length <= TamanhoMaximoChaveIdempotencia &&
+        !valor.Any(char.IsControl);
 
-    private static string ComputeRequestHash(
+    private static string CalcularHashRequisicao(
         Guid operacaoId,
-        IReadOnlyList<BaixaEstoqueItem> items)
+        IReadOnlyList<BaixaEstoqueItem> itens)
     {
-        var canonical = new StringBuilder("estoque-baixa:v1\n")
+        var canonico = new StringBuilder("estoque-baixa:v1\n")
             .Append(operacaoId.ToString("D"))
             .Append('\n');
 
-        foreach (var item in items)
+        foreach (var item in itens)
         {
-            canonical.Append(item.ProdutoId.ToString("D"))
+            canonico.Append(item.ProdutoId.ToString("D"))
                 .Append(':')
                 .Append(item.Quantidade.ToString(CultureInfo.InvariantCulture))
                 .Append('\n');
         }
 
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()));
-        return Convert.ToHexString(digest).ToLowerInvariant();
+        var resumo = SHA256.HashData(Encoding.UTF8.GetBytes(canonico.ToString()));
+        return Convert.ToHexString(resumo).ToLowerInvariant();
     }
 
-    private static BaixaEstoqueDto Map(BaixaEstoqueResultado result) => new(
-        result.OperacaoId,
-        result.Replayed,
-        result.Itens
-            .Select(item => new BaixaEstoqueItemDto(item.ProdutoId, item.Saldo, item.Version))
+    private static BaixaEstoqueDto Mapear(BaixaEstoqueResultado resultado) => new(
+        resultado.OperacaoId,
+        resultado.Reexecutado,
+        resultado.Itens
+            .Select(item => new BaixaEstoqueItemDto(item.ProdutoId, item.Saldo, item.Versao))
             .ToArray());
 }

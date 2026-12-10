@@ -8,236 +8,236 @@ namespace Faturamento.Application.UseCases;
 
 public sealed class NotaUseCases
 {
-    public const int DefaultPageSize = 50;
-    public const int MaxPageSize = 100;
-    public const int MaxItems = 100;
+    public const int TamanhoPadraoPagina = 50;
+    public const int TamanhoMaximoPagina = 100;
+    public const int MaximoItens = 100;
 
-    private readonly INotaRepository _repository;
+    private readonly INotaRepository _repositorio;
     private readonly IEstoqueClient _estoqueClient;
-    private readonly TimeProvider _timeProvider;
+    private readonly TimeProvider _provedorTempo;
 
     public NotaUseCases(
-        INotaRepository repository,
+        INotaRepository repositorio,
         IEstoqueClient estoqueClient,
-        TimeProvider timeProvider)
+        TimeProvider provedorTempo)
     {
-        _repository = repository;
+        _repositorio = repositorio;
         _estoqueClient = estoqueClient;
-        _timeProvider = timeProvider;
+        _provedorTempo = provedorTempo;
     }
 
-    public async Task<Result<NotaFiscalDto>> CreateAsync(
-        CreateNotaCommand command,
+    public async Task<Resultado<NotaFiscalDto>> CriarAsync(
+        CriarNotaCommand comando,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
         var notaId = Guid.NewGuid();
-        var now = _timeProvider.GetUtcNow();
-        var items = await ResolveAndBuildItemsAsync(
+        var agora = _provedorTempo.GetUtcNow();
+        var itens = await ResolverEMontarItensAsync(
             notaId,
-            command.Itens,
-            now,
+            comando.Itens,
+            agora,
             correlationId,
-            authorization,
+            autorizacao,
             cancellationToken).ConfigureAwait(false);
-        if (items.IsFailure)
+        if (itens.EhFalha)
         {
-            return Result<NotaFiscalDto>.Failure(items.Error);
+            return Resultado<NotaFiscalDto>.Falha(itens.Erro);
         }
 
-        var created = await _repository.CreateAsync(
+        var criada = await _repositorio.CriarAsync(
             notaId,
-            items.Value!,
-            now,
+            itens.Valor!,
+            agora,
             cancellationToken).ConfigureAwait(false);
-        return created.IsSuccess
-            ? Result<NotaFiscalDto>.Success(ToDto(created.Value!))
-            : Result<NotaFiscalDto>.Failure(created.Error);
+        return criada.EhSucesso
+            ? Resultado<NotaFiscalDto>.Sucesso(ParaDto(criada.Valor!))
+            : Resultado<NotaFiscalDto>.Falha(criada.Erro);
     }
 
-    public async Task<Result<NotaFiscalDto>> GetByIdAsync(
+    public async Task<Resultado<NotaFiscalDto>> ObterPorIdAsync(
         Guid id,
         CancellationToken cancellationToken)
     {
         if (id == Guid.Empty)
         {
-            return Result<NotaFiscalDto>.Failure(Errors.InvalidInvoiceId);
+            return Resultado<NotaFiscalDto>.Falha(ErrosDominio.IdNotaInvalido);
         }
 
-        var result = await _repository.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-        return result.IsSuccess
-            ? Result<NotaFiscalDto>.Success(ToDto(result.Value!))
-            : Result<NotaFiscalDto>.Failure(result.Error);
+        var resultado = await _repositorio.ObterPorIdAsync(id, cancellationToken)
+            .ConfigureAwait(false);
+        return resultado.EhSucesso
+            ? Resultado<NotaFiscalDto>.Sucesso(ParaDto(resultado.Valor!))
+            : Resultado<NotaFiscalDto>.Falha(resultado.Erro);
     }
 
-    public async Task<Result<NotaPageDto>> ListAsync(
-        ListNotasQuery query,
+    public async Task<Resultado<NotaPageDto>> ListarAsync(
+        ListarNotasQuery consulta,
         CancellationToken cancellationToken)
     {
-        if (query.Limit is < 1 or > MaxPageSize)
+        if (consulta.Limite is < 1 or > TamanhoMaximoPagina)
         {
-            return Result<NotaPageDto>.Failure(Errors.InvalidCursor);
+            return Resultado<NotaPageDto>.Falha(ErrosDominio.CursorInvalido);
         }
 
-        var decoded = NotaCursorCodec.Decode(query.Cursor);
-        if (decoded.IsFailure)
+        var decodificado = NotaCursorCodec.Decodificar(consulta.Cursor);
+        if (decodificado.EhFalha)
         {
-            return Result<NotaPageDto>.Failure(decoded.Error);
+            return Resultado<NotaPageDto>.Falha(decodificado.Erro);
         }
 
-        var result = await _repository.ListAsync(
-            decoded.Value,
-            query.Limit + 1,
+        var resultado = await _repositorio.ListarAsync(
+            decodificado.Valor,
+            consulta.Limite + 1,
             cancellationToken).ConfigureAwait(false);
-        if (result.IsFailure)
+        if (resultado.EhFalha)
         {
-            return Result<NotaPageDto>.Failure(result.Error);
+            return Resultado<NotaPageDto>.Falha(resultado.Erro);
         }
 
-        var hasMore = result.Value!.Count > query.Limit;
-        var pageItems = result.Value.Take(query.Limit).ToArray();
-        var nextCursor = hasMore && pageItems.Length > 0
-            ? NotaCursorCodec.Encode(pageItems[^1].Numero)
+        var temMais = resultado.Valor!.Count > consulta.Limite;
+        var itensPagina = resultado.Valor.Take(consulta.Limite).ToArray();
+        var proximoCursor = temMais && itensPagina.Length > 0
+            ? NotaCursorCodec.Codificar(itensPagina[^1].Numero)
             : null;
-        return Result<NotaPageDto>.Success(new NotaPageDto(
-            pageItems.Select(ToDto).ToArray(),
-            nextCursor,
-            hasMore));
+        return Resultado<NotaPageDto>.Sucesso(new NotaPageDto(
+            itensPagina.Select(ParaDto).ToArray(),
+            proximoCursor,
+            temMais));
     }
 
-    public async Task<Result<NotaFiscalDto>> UpdateAsync(
-        UpdateNotaCommand command,
+    public async Task<Resultado<NotaFiscalDto>> AtualizarAsync(
+        AtualizarNotaCommand comando,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        if (command.Id == Guid.Empty)
+        if (comando.Id == Guid.Empty)
         {
-            return Result<NotaFiscalDto>.Failure(Errors.InvalidInvoiceId);
+            return Resultado<NotaFiscalDto>.Falha(ErrosDominio.IdNotaInvalido);
         }
 
-        var now = _timeProvider.GetUtcNow();
-        var items = await ResolveAndBuildItemsAsync(
-            command.Id,
-            command.Itens,
-            now,
+        var agora = _provedorTempo.GetUtcNow();
+        var itens = await ResolverEMontarItensAsync(
+            comando.Id,
+            comando.Itens,
+            agora,
             correlationId,
-            authorization,
+            autorizacao,
             cancellationToken).ConfigureAwait(false);
-        if (items.IsFailure)
+        if (itens.EhFalha)
         {
-            return Result<NotaFiscalDto>.Failure(items.Error);
+            return Resultado<NotaFiscalDto>.Falha(itens.Erro);
         }
 
-        var updated = await _repository.ReplaceItemsAsync(
-            command.Id,
-            items.Value!,
-            now,
+        var atualizada = await _repositorio.SubstituirItensAsync(
+            comando.Id,
+            itens.Valor!,
+            agora,
             cancellationToken).ConfigureAwait(false);
-        return updated.IsSuccess
-            ? Result<NotaFiscalDto>.Success(ToDto(updated.Value!))
-            : Result<NotaFiscalDto>.Failure(updated.Error);
+        return atualizada.EhSucesso
+            ? Resultado<NotaFiscalDto>.Sucesso(ParaDto(atualizada.Valor!))
+            : Resultado<NotaFiscalDto>.Falha(atualizada.Erro);
     }
 
-    public Task<Result> DeleteAsync(Guid id, CancellationToken cancellationToken) =>
+    public Task<Resultado> ExcluirAsync(Guid id, CancellationToken cancellationToken) =>
         id == Guid.Empty
-            ? Task.FromResult(Result.Failure(Errors.InvalidInvoiceId))
-            : _repository.DeleteAsync(id, cancellationToken);
+            ? Task.FromResult(Resultado.Falha(ErrosDominio.IdNotaInvalido))
+            : _repositorio.ExcluirAsync(id, cancellationToken);
 
-    private async Task<Result<IReadOnlyList<ItemNota>>> ResolveAndBuildItemsAsync(
+    private async Task<Resultado<IReadOnlyList<ItemNota>>> ResolverEMontarItensAsync(
         Guid notaId,
-        IReadOnlyList<NotaItemCommand>? commands,
-        DateTimeOffset now,
+        IReadOnlyList<NotaItemCommand>? comandos,
+        DateTimeOffset agora,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        if (commands is null || commands.Count == 0)
+        if (comandos is null || comandos.Count == 0)
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.InvoiceHasNoItems);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.NotaSemItens);
         }
 
-        if (commands.Count > MaxItems)
+        if (comandos.Count > MaximoItens)
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.TooManyInvoiceItems);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.LimiteItensNotaExcedido);
         }
 
-        if (commands.Select(item => item.ProdutoId).Distinct().Count() != commands.Count)
+        if (comandos.Select(item => item.ProdutoId).Distinct().Count() != comandos.Count)
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.DuplicateItemProduct);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.ProdutoDuplicadoNaNota);
         }
 
-        if (commands.Any(command => command.ProdutoId == Guid.Empty))
+        if (comandos.Any(comando => comando.ProdutoId == Guid.Empty))
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.InvalidItemProductId);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.IdProdutoItemInvalido);
         }
 
-        if (commands.Any(command => command.Quantidade <= 0))
+        if (comandos.Any(comando => comando.Quantidade <= 0))
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.InvalidItemQuantity);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.QuantidadeItemInvalida);
         }
 
-        // The stock service owns product metadata. Client-supplied code and
-        // description are intentionally ignored and never reach persistence.
-        // This network operation completes before the repository opens its
-        // short database transaction.
-        var resolved = await _estoqueClient.ResolverProdutosAsync(
-            commands.Select(command => command.ProdutoId).ToArray(),
+        // O serviço de estoque é dono dos metadados de produto. Código e descrição
+        // enviados pelo cliente são ignorados propositalmente e nunca chegam à persistência.
+        // Esta chamada de rede termina antes de o repositório abrir sua transação curta no banco.
+        var resolvidos = await _estoqueClient.ResolverProdutosAsync(
+            comandos.Select(comando => comando.ProdutoId).ToArray(),
             correlationId,
-            authorization,
+            autorizacao,
             cancellationToken).ConfigureAwait(false);
-        if (resolved.IsFailure)
+        if (resolvidos.EhFalha)
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(resolved.Error);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(resolvidos.Erro);
         }
 
-        var snapshots = resolved.Value!
+        var snapshots = resolvidos.Valor!
             .GroupBy(snapshot => snapshot.Id)
-            .ToDictionary(group => group.Key, group => group.First());
-        if (snapshots.Count != commands.Count)
+            .ToDictionary(grupo => grupo.Key, grupo => grupo.First());
+        if (snapshots.Count != comandos.Count)
         {
-            return Result<IReadOnlyList<ItemNota>>.Failure(Errors.StockProductNotFound);
+            return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.ProdutoEstoqueNaoEncontrado);
         }
 
-        var items = new List<ItemNota>(commands.Count);
-        foreach (var command in commands)
+        var itens = new List<ItemNota>(comandos.Count);
+        foreach (var comando in comandos)
         {
-            if (!snapshots.TryGetValue(command.ProdutoId, out var snapshot))
+            if (!snapshots.TryGetValue(comando.ProdutoId, out var snapshot))
             {
-                return Result<IReadOnlyList<ItemNota>>.Failure(Errors.StockProductNotFound);
+                return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.ProdutoEstoqueNaoEncontrado);
             }
 
-            var item = ItemNota.Restore(
+            var item = ItemNota.Restaurar(
                 Guid.NewGuid(),
                 notaId,
-                command.ProdutoId,
+                comando.ProdutoId,
                 snapshot.Codigo,
                 snapshot.Descricao,
-                command.Quantidade,
-                now);
-            if (item.IsFailure)
+                comando.Quantidade,
+                agora);
+            if (item.EhFalha)
             {
-                return Result<IReadOnlyList<ItemNota>>.Failure(item.Error);
+                return Resultado<IReadOnlyList<ItemNota>>.Falha(item.Erro);
             }
 
-            items.Add(item.Value!);
+            itens.Add(item.Valor!);
         }
 
-        return Result<IReadOnlyList<ItemNota>>.Success(items);
+        return Resultado<IReadOnlyList<ItemNota>>.Sucesso(itens);
     }
 
-    private static NotaFiscalDto ToDto(NotaFiscal nota) => new(
+    private static NotaFiscalDto ParaDto(NotaFiscal nota) => new(
         nota.Id,
         nota.Numero,
-        nota.Status.ToDatabaseValue(),
+        nota.Status.ParaValorBanco(),
         nota.Itens.Select(item => new ItemNotaDto(
             item.Id,
             item.ProdutoId,
             item.ProdutoCodigo,
             item.ProdutoDescricao,
             item.Quantidade)).ToArray(),
-        nota.CreatedAt,
-        nota.UpdatedAt,
-        nota.FechadaAt);
+        nota.CriadoEm,
+        nota.AtualizadoEm,
+        nota.FechadaEm);
 }

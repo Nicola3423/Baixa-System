@@ -9,94 +9,94 @@ public sealed class FaturamentoDbContext : DbContext
     {
     }
 
-    public DbSet<NotaFiscalRecord> NotasFiscais => Set<NotaFiscalRecord>();
+    public DbSet<NotaFiscalRegistro> NotasFiscais => Set<NotaFiscalRegistro>();
 
-    public DbSet<ItemNotaRecord> ItensNotaFiscal => Set<ItemNotaRecord>();
+    public DbSet<ItemNotaRegistro> ItensNotaFiscal => Set<ItemNotaRegistro>();
 
-    public DbSet<IdempotencyRecord> IdempotencyKeys => Set<IdempotencyRecord>();
+    public DbSet<ChaveIdempotenciaRegistro> ChavesIdempotencia => Set<ChaveIdempotenciaRegistro>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
-        ConfigureModel(modelBuilder);
+        ConfigurarModelo(modelBuilder);
 
-    public static void ConfigureModel(ModelBuilder modelBuilder)
+    public static void ConfigurarModelo(ModelBuilder modelBuilder)
     {
         modelBuilder.HasSequence<long>("notas_fiscais_numero_seq")
             .StartsAt(1)
             .IncrementsBy(1)
             .HasMin(1);
 
-        modelBuilder.Entity<NotaFiscalRecord>(entity =>
+        modelBuilder.Entity<NotaFiscalRegistro>(entidade =>
         {
-            entity.ToTable("notas_fiscais");
-            entity.HasKey(row => row.Id).HasName("notas_fiscais_pkey");
-            entity.HasAlternateKey(row => row.Numero).HasName("notas_fiscais_numero_key");
-            entity.Property(row => row.Id).HasColumnName("id")
+            entidade.ToTable("notas_fiscais");
+            entidade.HasKey(linha => linha.Id).HasName("notas_fiscais_pkey");
+            entidade.HasAlternateKey(linha => linha.Numero).HasName("notas_fiscais_numero_key");
+            entidade.Property(linha => linha.Id).HasColumnName("id")
                 .HasDefaultValueSql("gen_random_uuid()");
-            entity.Property(row => row.Numero)
+            entidade.Property(linha => linha.Numero)
                 .HasColumnName("numero")
                 .HasDefaultValueSql("nextval('notas_fiscais_numero_seq')")
                 .ValueGeneratedOnAdd();
-            entity.Property(row => row.Status).HasColumnName("status").HasMaxLength(10)
+            entidade.Property(linha => linha.Status).HasColumnName("status").HasMaxLength(10)
                 .HasDefaultValue("ABERTA");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at")
+            entidade.Property(linha => linha.CriadoEm).HasColumnName("created_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.UpdatedAt).HasColumnName("updated_at")
+            entidade.Property(linha => linha.AtualizadoEm).HasColumnName("updated_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.FechadaAt).HasColumnName("fechada_at");
-            entity.HasIndex(row => row.Status)
+            entidade.Property(linha => linha.FechadaEm).HasColumnName("fechada_at");
+            entidade.HasIndex(linha => linha.Status)
                 .HasDatabaseName("idx_notas_fiscais_status_aberta")
                 .HasFilter("status = 'ABERTA'");
-            entity.HasMany(row => row.Itens)
-                .WithOne(row => row.NotaFiscal)
-                .HasForeignKey(row => row.NotaFiscalId)
+            entidade.HasMany(linha => linha.Itens)
+                .WithOne(linha => linha.NotaFiscal)
+                .HasForeignKey(linha => linha.NotaFiscalId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        modelBuilder.Entity<ItemNotaRecord>(entity =>
+        modelBuilder.Entity<ItemNotaRegistro>(entidade =>
         {
-            entity.ToTable("itens_nota_fiscal");
-            entity.HasKey(row => row.Id).HasName("itens_nota_fiscal_pkey");
-            entity.Property(row => row.Id).HasColumnName("id")
+            entidade.ToTable("itens_nota_fiscal");
+            entidade.HasKey(linha => linha.Id).HasName("itens_nota_fiscal_pkey");
+            entidade.Property(linha => linha.Id).HasColumnName("id")
                 .HasDefaultValueSql("gen_random_uuid()");
-            entity.Property(row => row.NotaFiscalId).HasColumnName("nota_fiscal_id");
-            entity.Property(row => row.ProdutoId).HasColumnName("produto_id");
-            entity.Property(row => row.ProdutoCodigo)
+            entidade.Property(linha => linha.NotaFiscalId).HasColumnName("nota_fiscal_id");
+            entidade.Property(linha => linha.ProdutoId).HasColumnName("produto_id");
+            entidade.Property(linha => linha.ProdutoCodigo)
                 .HasColumnName("produto_codigo")
                 .HasMaxLength(64);
-            entity.Property(row => row.ProdutoDescricao)
+            entidade.Property(linha => linha.ProdutoDescricao)
                 .HasColumnName("produto_descricao")
                 .HasMaxLength(255);
-            entity.Property(row => row.Quantidade).HasColumnName("quantidade");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at")
+            entidade.Property(linha => linha.Quantidade).HasColumnName("quantidade");
+            entidade.Property(linha => linha.CriadoEm).HasColumnName("created_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.HasIndex(row => row.NotaFiscalId)
+            entidade.HasIndex(linha => linha.NotaFiscalId)
                 .HasDatabaseName("idx_itens_nota_fiscal_nota_id");
-            entity.HasIndex(row => row.ProdutoId)
+            entidade.HasIndex(linha => linha.ProdutoId)
                 .HasDatabaseName("idx_itens_nota_fiscal_produto_id");
         });
 
-        modelBuilder.Entity<IdempotencyRecord>(entity =>
+        modelBuilder.Entity<ChaveIdempotenciaRegistro>(entidade =>
         {
-            entity.ToTable("idempotency_keys");
-            entity.HasKey(row => new { row.Scope, row.IdempotencyKey })
+            entidade.ToTable("idempotency_keys");
+            entidade.HasKey(linha => new { linha.Escopo, linha.ChaveIdempotencia })
                 .HasName("idempotency_keys_pkey");
-            entity.Property(row => row.Scope).HasColumnName("scope").HasMaxLength(100);
-            entity.Property(row => row.IdempotencyKey).HasColumnName("idempotency_key")
+            entidade.Property(linha => linha.Escopo).HasColumnName("scope").HasMaxLength(100);
+            entidade.Property(linha => linha.ChaveIdempotencia).HasColumnName("idempotency_key")
                 .HasMaxLength(255);
-            entity.Property(row => row.Status).HasColumnName("status").HasMaxLength(16)
+            entidade.Property(linha => linha.Status).HasColumnName("status").HasMaxLength(16)
                 .HasDefaultValue("PROCESSING");
-            entity.Property(row => row.ResourceId).HasColumnName("resource_id");
-            entity.Property(row => row.LockedUntil).HasColumnName("locked_until");
-            entity.Property(row => row.UpdatedAt).HasColumnName("updated_at")
+            entidade.Property(linha => linha.RecursoId).HasColumnName("resource_id");
+            entidade.Property(linha => linha.BloqueadoAte).HasColumnName("locked_until");
+            entidade.Property(linha => linha.AtualizadoEm).HasColumnName("updated_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.ExpiresAt).HasColumnName("expires_at")
+            entidade.Property(linha => linha.ExpiraEm).HasColumnName("expires_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP + INTERVAL '24 hours'");
-            entity.HasIndex(row => row.ExpiresAt)
+            entidade.HasIndex(linha => linha.ExpiraEm)
                 .HasDatabaseName("idx_idempotency_keys_expires_at");
-            entity.HasIndex(row => row.LockedUntil)
+            entidade.HasIndex(linha => linha.BloqueadoAte)
                 .HasDatabaseName("idx_idempotency_keys_processing_locked_until")
                 .HasFilter("status = 'PROCESSING'");
-            entity.HasIndex(row => new { row.Scope, row.ResourceId })
+            entidade.HasIndex(linha => new { linha.Escopo, linha.RecursoId })
                 .HasDatabaseName("ux_idempotency_keys_processing_resource")
                 .IsUnique()
                 .HasFilter("status = 'PROCESSING' AND resource_id IS NOT NULL");
@@ -104,7 +104,7 @@ public sealed class FaturamentoDbContext : DbContext
     }
 }
 
-public sealed class NotaFiscalRecord
+public sealed class NotaFiscalRegistro
 {
     public Guid Id { get; set; }
 
@@ -112,16 +112,16 @@ public sealed class NotaFiscalRecord
 
     public string Status { get; set; } = "ABERTA";
 
-    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset CriadoEm { get; set; }
 
-    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset AtualizadoEm { get; set; }
 
-    public DateTimeOffset? FechadaAt { get; set; }
+    public DateTimeOffset? FechadaEm { get; set; }
 
-    public List<ItemNotaRecord> Itens { get; } = [];
+    public List<ItemNotaRegistro> Itens { get; } = [];
 }
 
-public sealed class ItemNotaRecord
+public sealed class ItemNotaRegistro
 {
     public Guid Id { get; set; }
 
@@ -135,24 +135,24 @@ public sealed class ItemNotaRecord
 
     public int Quantidade { get; set; }
 
-    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset CriadoEm { get; set; }
 
-    public NotaFiscalRecord? NotaFiscal { get; set; }
+    public NotaFiscalRegistro? NotaFiscal { get; set; }
 }
 
-public sealed class IdempotencyRecord
+public sealed class ChaveIdempotenciaRegistro
 {
-    public string Scope { get; set; } = string.Empty;
+    public string Escopo { get; set; } = string.Empty;
 
-    public string IdempotencyKey { get; set; } = string.Empty;
+    public string ChaveIdempotencia { get; set; } = string.Empty;
 
     public string Status { get; set; } = string.Empty;
 
-    public Guid? ResourceId { get; set; }
+    public Guid? RecursoId { get; set; }
 
-    public DateTimeOffset? LockedUntil { get; set; }
+    public DateTimeOffset? BloqueadoAte { get; set; }
 
-    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset AtualizadoEm { get; set; }
 
-    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset ExpiraEm { get; set; }
 }

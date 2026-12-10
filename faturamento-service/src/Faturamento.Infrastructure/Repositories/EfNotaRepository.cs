@@ -11,7 +11,7 @@ namespace Faturamento.Infrastructure.Repositories;
 
 public sealed class EfNotaRepository : INotaRepository
 {
-    private const int QueryTimeoutSeconds = 5;
+    private const int TempoLimiteConsultaSegundos = 5;
     private readonly FaturamentoDbContext _dbContext;
 
     public EfNotaRepository(FaturamentoDbContext dbContext)
@@ -19,196 +19,196 @@ public sealed class EfNotaRepository : INotaRepository
         _dbContext = dbContext;
     }
 
-    public Task<Result<NotaFiscal>> CreateAsync(
+    public Task<Resultado<NotaFiscal>> CriarAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        DateTimeOffset agora,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        var row = new NotaFiscalRecord
+        var linha = new NotaFiscalRegistro
         {
             Id = id,
-            Status = StatusNF.Aberta.ToDatabaseValue(),
-            CreatedAt = now,
-            UpdatedAt = now,
+            Status = StatusNF.Aberta.ParaValorBanco(),
+            CriadoEm = agora,
+            AtualizadoEm = agora,
         };
         foreach (var item in itens)
         {
-            row.Itens.Add(ToRecord(item));
+            linha.Itens.Add(ParaRegistro(item));
         }
 
-        _dbContext.NotasFiscais.Add(row);
-        await _dbContext.SaveChangesAsync(timeoutToken).ConfigureAwait(false);
-        return Restore(row, row.Itens);
+        _dbContext.NotasFiscais.Add(linha);
+        await _dbContext.SaveChangesAsync(tokenLimite).ConfigureAwait(false);
+        return Restaurar(linha, linha.Itens);
     }, cancellationToken);
 
-    public Task<Result<NotaFiscal>> GetByIdAsync(
+    public Task<Resultado<NotaFiscal>> ObterPorIdAsync(
         Guid id,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        // LINQ 1: read-only invoice lookup. AsNoTracking removes change-tracker cost.
-        var row = await _dbContext.NotasFiscais
+        // LINQ 1: consulta somente leitura da nota fiscal. AsNoTracking evita custo de rastreamento.
+        var linha = await _dbContext.NotasFiscais
             .AsNoTracking()
-            .SingleOrDefaultAsync(nota => nota.Id == id, timeoutToken)
+            .SingleOrDefaultAsync(nota => nota.Id == id, tokenLimite)
             .ConfigureAwait(false);
-        if (row is null)
+        if (linha is null)
         {
-            return Result<NotaFiscal>.Failure(Errors.InvoiceNotFound);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
         }
 
-        var items = await LoadItemsAsync([id], timeoutToken).ConfigureAwait(false);
-        return Restore(row, items);
+        var itens = await CarregarItensAsync([id], tokenLimite).ConfigureAwait(false);
+        return Restaurar(linha, itens);
     }, cancellationToken);
 
-    public Task<Result<IReadOnlyList<NotaFiscal>>> ListAsync(
-        long? beforeNumero,
-        int take,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+    public Task<Resultado<IReadOnlyList<NotaFiscal>>> ListarAsync(
+        long? antesDoNumero,
+        int quantidade,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        // LINQ 2: keyset pagination by the immutable, unique sequence number.
-        var query = _dbContext.NotasFiscais.AsNoTracking();
-        if (beforeNumero.HasValue)
+        // LINQ 2: paginação keyset pelo número sequencial único e imutável.
+        var consulta = _dbContext.NotasFiscais.AsNoTracking();
+        if (antesDoNumero.HasValue)
         {
-            query = query.Where(nota => nota.Numero < beforeNumero.Value);
+            consulta = consulta.Where(nota => nota.Numero < antesDoNumero.Value);
         }
 
-        var rows = await query
+        var linhas = await consulta
             .OrderByDescending(nota => nota.Numero)
-            .Take(take)
-            .ToArrayAsync(timeoutToken)
+            .Take(quantidade)
+            .ToArrayAsync(tokenLimite)
             .ConfigureAwait(false);
-        if (rows.Length == 0)
+        if (linhas.Length == 0)
         {
-            return Result<IReadOnlyList<NotaFiscal>>.Success([]);
+            return Resultado<IReadOnlyList<NotaFiscal>>.Sucesso([]);
         }
 
-        // LINQ 3: one set-based item query for the whole page; this avoids N+1.
-        var itemRows = await LoadItemsAsync(
-            rows.Select(nota => nota.Id).ToArray(),
-            timeoutToken).ConfigureAwait(false);
-        var byInvoice = itemRows.ToLookup(item => item.NotaFiscalId);
+        // LINQ 3: consulta única em lote para os itens de toda a página, evitando N+1.
+        var linhasItens = await CarregarItensAsync(
+            linhas.Select(nota => nota.Id).ToArray(),
+            tokenLimite).ConfigureAwait(false);
+        var porNota = linhasItens.ToLookup(item => item.NotaFiscalId);
 
-        var invoices = new List<NotaFiscal>(rows.Length);
-        foreach (var row in rows)
+        var notas = new List<NotaFiscal>(linhas.Length);
+        foreach (var linha in linhas)
         {
-            var restored = Restore(row, byInvoice[row.Id]);
-            if (restored.IsFailure)
+            var restaurada = Restaurar(linha, porNota[linha.Id]);
+            if (restaurada.EhFalha)
             {
-                return Result<IReadOnlyList<NotaFiscal>>.Failure(restored.Error);
+                return Resultado<IReadOnlyList<NotaFiscal>>.Falha(restaurada.Erro);
             }
 
-            invoices.Add(restored.Value!);
+            notas.Add(restaurada.Valor!);
         }
 
-        return Result<IReadOnlyList<NotaFiscal>>.Success(invoices);
+        return Resultado<IReadOnlyList<NotaFiscal>>.Sucesso(notas);
     }, cancellationToken);
 
-    public Task<Result<NotaFiscal>> ReplaceItemsAsync(
+    public Task<Resultado<NotaFiscal>> SubstituirItensAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        DateTimeOffset agora,
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var transaction = await _dbContext.Database
-            .BeginTransactionAsync(timeoutToken).ConfigureAwait(false);
+        await using var transacao = await _dbContext.Database
+            .BeginTransactionAsync(tokenLimite).ConfigureAwait(false);
 
-        var row = await _dbContext.NotasFiscais
+        var linha = await _dbContext.NotasFiscais
             .FromSqlInterpolated($"""SELECT id, numero, status, created_at, updated_at, fechada_at FROM notas_fiscais WHERE id = {id} FOR UPDATE""")
-            .SingleOrDefaultAsync(timeoutToken)
+            .SingleOrDefaultAsync(tokenLimite)
             .ConfigureAwait(false);
-        if (row is null)
+        if (linha is null)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.InvoiceNotFound);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
         }
 
-        if (!string.Equals(row.Status, "ABERTA", StringComparison.Ordinal))
+        if (!string.Equals(linha.Status, "ABERTA", StringComparison.Ordinal))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.InvoiceClosedImmutable);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.NotaFechadaImutavel);
         }
 
-        if (await HasActivePrintClaimAsync(id, timeoutToken).ConfigureAwait(false))
+        if (await PossuiReservaImpressaoAtivaAsync(id, tokenLimite).ConfigureAwait(false))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<NotaFiscal>.Failure(Errors.InvoicePrintInProgress);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ImpressaoNotaEmAndamento);
         }
 
         await _dbContext.ItensNotaFiscal
             .Where(item => item.NotaFiscalId == id)
-            .ExecuteDeleteAsync(timeoutToken)
+            .ExecuteDeleteAsync(tokenLimite)
             .ConfigureAwait(false);
-        var itemRows = itens.Select(ToRecord).ToArray();
-        _dbContext.ItensNotaFiscal.AddRange(itemRows);
-        row.UpdatedAt = now;
-        await _dbContext.SaveChangesAsync(timeoutToken).ConfigureAwait(false);
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return Restore(row, itemRows);
+        var linhasItens = itens.Select(ParaRegistro).ToArray();
+        _dbContext.ItensNotaFiscal.AddRange(linhasItens);
+        linha.AtualizadoEm = agora;
+        await _dbContext.SaveChangesAsync(tokenLimite).ConfigureAwait(false);
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return Restaurar(linha, linhasItens);
     }, cancellationToken);
 
-    public Task<Result> DeleteAsync(
+    public Task<Resultado> ExcluirAsync(
         Guid id,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var transaction = await _dbContext.Database
-            .BeginTransactionAsync(timeoutToken).ConfigureAwait(false);
-        var row = await _dbContext.NotasFiscais
+        await using var transacao = await _dbContext.Database
+            .BeginTransactionAsync(tokenLimite).ConfigureAwait(false);
+        var linha = await _dbContext.NotasFiscais
             .FromSqlInterpolated($"""SELECT id, numero, status, created_at, updated_at, fechada_at FROM notas_fiscais WHERE id = {id} FOR UPDATE""")
-            .SingleOrDefaultAsync(timeoutToken)
+            .SingleOrDefaultAsync(tokenLimite)
             .ConfigureAwait(false);
-        if (row is null)
+        if (linha is null)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result.Failure(Errors.InvoiceNotFound);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado.Falha(ErrosDominio.NotaNaoEncontrada);
         }
 
-        if (!string.Equals(row.Status, "ABERTA", StringComparison.Ordinal))
+        if (!string.Equals(linha.Status, "ABERTA", StringComparison.Ordinal))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result.Failure(Errors.InvoiceClosedImmutable);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado.Falha(ErrosDominio.NotaFechadaImutavel);
         }
 
-        if (await HasActivePrintClaimAsync(id, timeoutToken).ConfigureAwait(false))
+        if (await PossuiReservaImpressaoAtivaAsync(id, tokenLimite).ConfigureAwait(false))
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result.Failure(Errors.InvoicePrintInProgress);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado.Falha(ErrosDominio.ImpressaoNotaEmAndamento);
         }
 
         await _dbContext.ItensNotaFiscal
             .Where(item => item.NotaFiscalId == id)
-            .ExecuteDeleteAsync(timeoutToken)
+            .ExecuteDeleteAsync(tokenLimite)
             .ConfigureAwait(false);
-        _dbContext.NotasFiscais.Remove(row);
-        await _dbContext.SaveChangesAsync(timeoutToken).ConfigureAwait(false);
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return Result.Success();
+        _dbContext.NotasFiscais.Remove(linha);
+        await _dbContext.SaveChangesAsync(tokenLimite).ConfigureAwait(false);
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return Resultado.Sucesso();
     }, cancellationToken);
 
-    private async Task<ItemNotaRecord[]> LoadItemsAsync(
-        IReadOnlyCollection<Guid> invoiceIds,
+    private async Task<ItemNotaRegistro[]> CarregarItensAsync(
+        IReadOnlyCollection<Guid> idsNotas,
         CancellationToken cancellationToken) =>
         await _dbContext.ItensNotaFiscal
             .AsNoTracking()
-            .Where(item => invoiceIds.Contains(item.NotaFiscalId))
+            .Where(item => idsNotas.Contains(item.NotaFiscalId))
             .OrderBy(item => item.NotaFiscalId)
             .ThenBy(item => item.Id)
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
-    private Task<bool> HasActivePrintClaimAsync(
+    private Task<bool> PossuiReservaImpressaoAtivaAsync(
         Guid id,
         CancellationToken cancellationToken)
     {
-        return _dbContext.IdempotencyKeys
+        return _dbContext.ChavesIdempotencia
             .AsNoTracking()
-            .AnyAsync(key =>
-                key.Scope == ImprimirNotaUseCase.IdempotencyScope &&
-                key.ResourceId == id &&
-                key.Status == "PROCESSING",
+            .AnyAsync(chave =>
+                chave.Escopo == ImprimirNotaUseCase.EscopoIdempotencia &&
+                chave.RecursoId == id &&
+                chave.Status == "PROCESSING",
                 cancellationToken);
     }
 
-    private static ItemNotaRecord ToRecord(ItemNota item) => new()
+    private static ItemNotaRegistro ParaRegistro(ItemNota item) => new()
     {
         Id = item.Id,
         NotaFiscalId = item.NotaFiscalId,
@@ -216,105 +216,105 @@ public sealed class EfNotaRepository : INotaRepository
         ProdutoCodigo = item.ProdutoCodigo,
         ProdutoDescricao = item.ProdutoDescricao,
         Quantidade = item.Quantidade,
-        CreatedAt = item.CreatedAt,
+        CriadoEm = item.CriadoEm,
     };
 
-    private static Result<NotaFiscal> Restore(
-        NotaFiscalRecord row,
-        IEnumerable<ItemNotaRecord> itemRows)
+    private static Resultado<NotaFiscal> Restaurar(
+        NotaFiscalRegistro linha,
+        IEnumerable<ItemNotaRegistro> linhasItens)
     {
-        if (!StatusNFStorage.TryParse(row.Status, out var status))
+        if (!StatusNFStorage.TentarInterpretar(linha.Status, out var status))
         {
-            return Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
-        var items = new List<ItemNota>();
-        foreach (var itemRow in itemRows)
+        var itens = new List<ItemNota>();
+        foreach (var linhaItem in linhasItens)
         {
-            var item = ItemNota.Restore(
-                itemRow.Id,
-                itemRow.NotaFiscalId,
-                itemRow.ProdutoId,
-                itemRow.ProdutoCodigo,
-                itemRow.ProdutoDescricao,
-                itemRow.Quantidade,
-                itemRow.CreatedAt);
-            if (item.IsFailure)
+            var item = ItemNota.Restaurar(
+                linhaItem.Id,
+                linhaItem.NotaFiscalId,
+                linhaItem.ProdutoId,
+                linhaItem.ProdutoCodigo,
+                linhaItem.ProdutoDescricao,
+                linhaItem.Quantidade,
+                linhaItem.CriadoEm);
+            if (item.EhFalha)
             {
-                return Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+                return Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
             }
 
-            items.Add(item.Value!);
+            itens.Add(item.Valor!);
         }
 
-        var invoice = NotaFiscal.Restore(
-            row.Id,
-            row.Numero,
+        var nota = NotaFiscal.Restaurar(
+            linha.Id,
+            linha.Numero,
             status,
-            items,
-            row.CreatedAt,
-            row.UpdatedAt,
-            row.FechadaAt);
-        return invoice.IsSuccess
-            ? invoice
-            : Result<NotaFiscal>.Failure(Errors.PersistenceInvariantViolation);
+            itens,
+            linha.CriadoEm,
+            linha.AtualizadoEm,
+            linha.FechadaEm);
+        return nota.EhSucesso
+            ? nota
+            : Resultado<NotaFiscal>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
     }
 
-    private static async Task<Result<T>> ExecuteAsync<T>(
-        Func<CancellationToken, Task<Result<T>>> operation,
+    private static async Task<Resultado<T>> ExecutarAsync<T>(
+        Func<CancellationToken, Task<Resultado<T>>> operacao,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteConsultaSegundos));
         try
         {
-            return await operation(timeout.Token).ConfigureAwait(false);
+            return await operacao(tempoLimite.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<T>.Failure(Errors.RequestCancelled);
+            return Resultado<T>.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (OperationCanceledException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
-        catch (DbUpdateException exception) when (exception.InnerException is PostgresException)
+        catch (DbUpdateException excecao) when (excecao.InnerException is PostgresException)
         {
-            return Result<T>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<T>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
         catch (TimeoutException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
-        catch (NpgsqlException exception) when (ContainsTimeout(exception))
+        catch (NpgsqlException excecao) when (ContemTempoLimite(excecao))
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (NpgsqlException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
     }
 
-    private static async Task<Result> ExecuteAsync(
-        Func<CancellationToken, Task<Result>> operation,
+    private static async Task<Resultado> ExecutarAsync(
+        Func<CancellationToken, Task<Resultado>> operacao,
         CancellationToken cancellationToken)
     {
-        var wrapped = await ExecuteAsync(async token =>
+        var encapsulado = await ExecutarAsync(async token =>
         {
-            var result = await operation(token).ConfigureAwait(false);
-            return result.IsSuccess
-                ? Result<bool>.Success(true)
-                : Result<bool>.Failure(result.Error);
+            var resultado = await operacao(token).ConfigureAwait(false);
+            return resultado.EhSucesso
+                ? Resultado<bool>.Sucesso(true)
+                : Resultado<bool>.Falha(resultado.Erro);
         }, cancellationToken).ConfigureAwait(false);
-        return wrapped.IsSuccess ? Result.Success() : Result.Failure(wrapped.Error);
+        return encapsulado.EhSucesso ? Resultado.Sucesso() : Resultado.Falha(encapsulado.Erro);
     }
 
-    private static bool ContainsTimeout(Exception exception)
+    private static bool ContemTempoLimite(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is TimeoutException)
+            if (atual is TimeoutException)
             {
                 return true;
             }

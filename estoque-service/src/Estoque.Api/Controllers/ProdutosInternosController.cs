@@ -9,34 +9,34 @@ using Microsoft.AspNetCore.Mvc;
 namespace Estoque.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = ServiceAuthSettings.BillingPolicy)]
+[Authorize(Policy = ServiceAuthSettings.PoliticaFaturamento)]
 [Route("api/internal/produtos")]
 public sealed class ProdutosInternosController : ControllerBase
 {
-    private readonly ProdutoUseCases _useCases;
+    private readonly ProdutoUseCases _casosUso;
 
-    public ProdutosInternosController(ProdutoUseCases useCases)
+    public ProdutosInternosController(ProdutoUseCases casosUso)
     {
-        _useCases = useCases;
+        _casosUso = casosUso;
     }
 
     [HttpPost("resolver")]
-    [ProducesResponseType(typeof(ResolveProdutosDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ResolverProdutosDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> Resolve(
-        [FromBody] ResolveProdutosRequest request,
+    public async Task<IActionResult> Resolver(
+        [FromBody] ResolverProdutosRequest requisicao,
         CancellationToken cancellationToken)
     {
-        var result = await _useCases.ResolveActiveAsync(
-            new ResolveProdutosCommand(request.ProdutoIds),
+        var resultado = await _casosUso.ResolverAtivosAsync(
+            new ResolverProdutosCommand(requisicao.ProdutoIds),
             cancellationToken).ConfigureAwait(false);
 
-        return result.IsSuccess
-            ? Ok(result.Value)
-            : ApiProblemDetails.FromError(HttpContext, result.Error);
+        return resultado.EhSucesso
+            ? Ok(resultado.Valor)
+            : ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
     }
 }

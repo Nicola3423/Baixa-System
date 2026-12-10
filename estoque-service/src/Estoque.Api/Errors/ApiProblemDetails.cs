@@ -6,25 +6,25 @@ namespace Estoque.Api.Errors;
 
 public static class ApiProblemDetails
 {
-    public static IActionResult FromError(HttpContext httpContext, Error error)
+    public static IActionResult DoErro(HttpContext httpContext, Erro erro)
     {
-        if (error.Type == ErrorType.Cancelled && httpContext.RequestAborted.IsCancellationRequested)
+        if (erro.Tipo == TipoErro.Cancelado && httpContext.RequestAborted.IsCancellationRequested)
         {
             return new EmptyResult();
         }
 
-        var status = GetStatus(error.Type);
+        var status = ObterStatus(erro.Tipo);
         if (status == StatusCodes.Status503ServiceUnavailable)
         {
             httpContext.Response.Headers.RetryAfter = "5";
         }
 
-        return CreateObjectResult(Create(httpContext, status, GetTitle(error.Type), error.Message, error.Code));
+        return CriarObjectResult(Criar(httpContext, status, ObterTitulo(erro.Tipo), erro.Mensagem, erro.Codigo));
     }
 
-    public static IActionResult FromModelState(HttpContext httpContext, ModelStateDictionary modelState)
+    public static IActionResult DoModelState(HttpContext httpContext, ModelStateDictionary modelState)
     {
-        var problem = new ValidationProblemDetails(modelState)
+        var problema = new ValidationProblemDetails(modelState)
         {
             Type = "urn:problem:estoque:request:validation",
             Title = "Requisição inválida",
@@ -32,17 +32,17 @@ public static class ApiProblemDetails
             Detail = "Um ou mais campos não passaram pela validação.",
             Instance = httpContext.Request.Path,
         };
-        AddExtensions(problem, httpContext, "request.validation");
+        AdicionarExtensoes(problema, httpContext, "request.validation");
 
-        return CreateObjectResult(problem);
+        return CriarObjectResult(problema);
     }
 
-    public static Task WriteAsync(
+    public static Task EscreverAsync(
         HttpContext httpContext,
         int status,
-        string title,
-        string detail,
-        string errorCode)
+        string titulo,
+        string detalhe,
+        string codigoErro)
     {
         if (httpContext.Response.HasStarted)
         {
@@ -51,74 +51,73 @@ public static class ApiProblemDetails
 
         httpContext.Response.StatusCode = status;
         httpContext.Response.ContentType = "application/problem+json";
-        var problem = Create(httpContext, status, title, detail, errorCode);
+        var problema = Criar(httpContext, status, titulo, detalhe, codigoErro);
         return httpContext.Response.WriteAsJsonAsync(
-            problem,
+            problema,
             options: null,
             contentType: "application/problem+json",
             cancellationToken: httpContext.RequestAborted);
     }
 
-    private static ProblemDetails Create(
+    private static ProblemDetails Criar(
         HttpContext httpContext,
         int status,
-        string title,
-        string detail,
-        string errorCode)
+        string titulo,
+        string detalhe,
+        string codigoErro)
     {
-        var problem = new ProblemDetails
+        var problema = new ProblemDetails
         {
-            Type = $"urn:problem:estoque:{errorCode.Replace('.', ':')}",
-            Title = title,
+            Type = $"urn:problem:estoque:{codigoErro.Replace('.', ':')}",
+            Title = titulo,
             Status = status,
-            Detail = detail,
+            Detail = detalhe,
             Instance = httpContext.Request.Path,
         };
-        AddExtensions(problem, httpContext, errorCode);
-        return problem;
+        AdicionarExtensoes(problema, httpContext, codigoErro);
+        return problema;
     }
 
-    private static ObjectResult CreateObjectResult(ProblemDetails problem)
+    private static ObjectResult CriarObjectResult(ProblemDetails problema)
     {
-        var result = new ObjectResult(problem)
+        var resultado = new ObjectResult(problema)
         {
-            StatusCode = problem.Status,
+            StatusCode = problema.Status,
         };
-        result.ContentTypes.Add("application/problem+json");
-        return result;
+        resultado.ContentTypes.Add("application/problem+json");
+        return resultado;
     }
 
-    private static void AddExtensions(
-        ProblemDetails problem,
+    private static void AdicionarExtensoes(
+        ProblemDetails problema,
         HttpContext httpContext,
-        string errorCode)
+        string codigoErro)
     {
-        problem.Extensions["errorCode"] = errorCode;
-        problem.Extensions["correlationId"] = httpContext.TraceIdentifier;
+        problema.Extensions["errorCode"] = codigoErro;
+        problema.Extensions["correlationId"] = httpContext.TraceIdentifier;
     }
 
-    private static int GetStatus(ErrorType type) => type switch
+    private static int ObterStatus(TipoErro tipo) => tipo switch
     {
-        ErrorType.Validation => StatusCodes.Status400BadRequest,
-        ErrorType.NotFound => StatusCodes.Status404NotFound,
-        ErrorType.Conflict => StatusCodes.Status409Conflict,
-        ErrorType.InsufficientStock => StatusCodes.Status422UnprocessableEntity,
-        ErrorType.DependencyUnavailable or ErrorType.DependencyTimeout =>
+        TipoErro.Validacao => StatusCodes.Status400BadRequest,
+        TipoErro.NaoEncontrado => StatusCodes.Status404NotFound,
+        TipoErro.Conflito => StatusCodes.Status409Conflict,
+        TipoErro.SaldoInsuficiente => StatusCodes.Status422UnprocessableEntity,
+        TipoErro.DependenciaIndisponivel or TipoErro.TempoLimiteDependencia =>
             StatusCodes.Status503ServiceUnavailable,
-        ErrorType.Cancelled => StatusCodes.Status408RequestTimeout,
+        TipoErro.Cancelado => StatusCodes.Status408RequestTimeout,
         _ => StatusCodes.Status500InternalServerError,
     };
 
-    private static string GetTitle(ErrorType type) => type switch
+    private static string ObterTitulo(TipoErro tipo) => tipo switch
     {
-        ErrorType.Validation => "Requisição inválida",
-        ErrorType.NotFound => "Recurso não encontrado",
-        ErrorType.Conflict => "Conflito de concorrência",
-        ErrorType.InsufficientStock => "Saldo insuficiente",
-        ErrorType.DependencyUnavailable => "Dependência indisponível",
-        ErrorType.DependencyTimeout => "Tempo limite excedido",
-        ErrorType.Cancelled => "Requisição cancelada",
+        TipoErro.Validacao => "Requisição inválida",
+        TipoErro.NaoEncontrado => "Recurso não encontrado",
+        TipoErro.Conflito => "Conflito de concorrência",
+        TipoErro.SaldoInsuficiente => "Saldo insuficiente",
+        TipoErro.DependenciaIndisponivel => "Dependência indisponível",
+        TipoErro.TempoLimiteDependencia => "Tempo limite excedido",
+        TipoErro.Cancelado => "Requisição cancelada",
         _ => "Erro interno",
     };
 }
-

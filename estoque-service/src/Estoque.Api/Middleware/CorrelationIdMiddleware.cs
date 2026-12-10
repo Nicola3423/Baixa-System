@@ -5,22 +5,22 @@ namespace Estoque.Api.Middleware;
 
 public sealed partial class CorrelationIdMiddleware
 {
-    public const string HeaderName = "X-Correlation-ID";
+    public const string NomeCabecalho = "X-Correlation-ID";
 
-    private readonly RequestDelegate _next;
+    private readonly RequestDelegate _proximo;
     private readonly ILogger<CorrelationIdMiddleware> _logger;
 
-    public CorrelationIdMiddleware(RequestDelegate next, ILogger<CorrelationIdMiddleware> logger)
+    public CorrelationIdMiddleware(RequestDelegate proximo, ILogger<CorrelationIdMiddleware> logger)
     {
-        _next = next;
+        _proximo = proximo;
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext contexto)
     {
-        var correlationId = ResolveCorrelationId(context);
-        context.TraceIdentifier = correlationId;
-        context.Response.Headers[HeaderName] = correlationId;
+        var correlationId = ResolverCorrelationId(contexto);
+        contexto.TraceIdentifier = correlationId;
+        contexto.Response.Headers[NomeCabecalho] = correlationId;
         Activity.Current?.SetTag("correlation.id", correlationId);
 
         using (_logger.BeginScope(new Dictionary<string, object>
@@ -29,30 +29,30 @@ public sealed partial class CorrelationIdMiddleware
             ["CorrelationId"] = correlationId,
         }))
         {
-            await _next(context).ConfigureAwait(false);
+            await _proximo(contexto).ConfigureAwait(false);
         }
     }
 
-    private static string ResolveCorrelationId(HttpContext context)
+    private static string ResolverCorrelationId(HttpContext contexto)
     {
-        if (context.Request.Headers.TryGetValue(HeaderName, out var values) &&
-            values.Count == 1)
+        if (contexto.Request.Headers.TryGetValue(NomeCabecalho, out var valores) &&
+            valores.Count == 1)
         {
-            var candidate = values[0];
-            if (!string.IsNullOrEmpty(candidate) &&
-                candidate.Length <= 128 &&
-                ValidCorrelationId().IsMatch(candidate))
+            var candidato = valores[0];
+            if (!string.IsNullOrEmpty(candidato) &&
+                candidato.Length <= 128 &&
+                CorrelationIdValido().IsMatch(candidato))
             {
-                return candidate;
+                return candidato;
             }
         }
 
         var traceId = Activity.Current?.TraceId.ToString();
-        return string.IsNullOrWhiteSpace(traceId) || traceId.All(character => character == '0')
+        return string.IsNullOrWhiteSpace(traceId) || traceId.All(caractere => caractere == '0')
             ? Guid.NewGuid().ToString("N")
             : traceId;
     }
 
     [GeneratedRegex("^[A-Za-z0-9._:-]+$", RegexOptions.CultureInvariant)]
-    private static partial Regex ValidCorrelationId();
+    private static partial Regex CorrelationIdValido();
 }

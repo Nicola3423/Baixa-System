@@ -14,5 +14,5 @@ public sealed record BaixaEstoqueItem(
 
 public sealed record BaixaEstoqueRequest(
     Guid NotaFiscalId,
-    string IdempotencyKey,
+    string ChaveIdempotencia,
     IReadOnlyList<BaixaEstoqueItem> Itens);

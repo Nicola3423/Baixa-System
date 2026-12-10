@@ -3,36 +3,36 @@ using Faturamento.Domain.Entities;
 
 namespace Faturamento.Application.Interfaces;
 
-public sealed record ImpressaoClaim(NotaFiscal NotaFiscal, bool Replayed);
+public sealed record ImpressaoReserva(NotaFiscal NotaFiscal, bool Reexecutado);
 
 public interface IImpressaoRepository
 {
-    Task<Result<ImpressaoClaim>> TryClaimAsync(
+    Task<Resultado<ImpressaoReserva>> TentarReservarAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
         CancellationToken cancellationToken);
 
-    Task<Result<NotaFiscal>> CompleteAsync(
+    Task<Resultado<NotaFiscal>> ConcluirAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
         CancellationToken cancellationToken);
 
-    Task<Result> FailAsync(
+    Task<Resultado> RegistrarFalhaAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
-        Error reason,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
+        Erro motivo,
         CancellationToken cancellationToken);
 
-    Task<Result> MakeClaimRetryableAsync(
+    Task<Resultado> LiberarReservaParaRetentativaAsync(
         Guid notaFiscalId,
-        string scope,
-        string idempotencyKey,
-        string requestHash,
+        string escopo,
+        string chaveIdempotencia,
+        string hashRequisicao,
         CancellationToken cancellationToken);
 }

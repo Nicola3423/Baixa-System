@@ -4,23 +4,22 @@ namespace Estoque.Domain.ValueObjects;
 
 public sealed record ProdutoCodigo
 {
-    public const int MaxLength = 64;
+    public const int TamanhoMaximo = 64;
 
-    private ProdutoCodigo(string value)
+    private ProdutoCodigo(string valor)
     {
-        Value = value;
+        Valor = valor;
     }
 
-    public string Value { get; }
+    public string Valor { get; }
 
-    public static Result<ProdutoCodigo> Create(string? value)
+    public static Resultado<ProdutoCodigo> Criar(string? valor)
     {
-        var normalized = value?.Trim();
-        return string.IsNullOrWhiteSpace(normalized) || normalized.Length > MaxLength
-            ? Result<ProdutoCodigo>.Failure(Errors.InvalidProductCode)
-            : Result<ProdutoCodigo>.Success(new ProdutoCodigo(normalized));
+        var normalizado = valor?.Trim();
+        return string.IsNullOrWhiteSpace(normalizado) || normalizado.Length > TamanhoMaximo
+            ? Resultado<ProdutoCodigo>.Falha(ErrosDominio.CodigoProdutoInvalido)
+            : Resultado<ProdutoCodigo>.Sucesso(new ProdutoCodigo(normalizado));
     }
 
-    public override string ToString() => Value;
+    public override string ToString() => Valor;
 }
-

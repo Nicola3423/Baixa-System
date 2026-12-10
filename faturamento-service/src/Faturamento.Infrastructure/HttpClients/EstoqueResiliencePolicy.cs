@@ -8,24 +8,24 @@ using Polly.Timeout;
 namespace Faturamento.Infrastructure.HttpClients;
 
 /// <summary>
-/// Process-wide resilience policy for the stock service. The breaker wraps the
-/// retry policy, so one exhausted operation counts as one consecutive failure.
+/// Política de resiliência em nível de processo para o serviço de estoque. O disjuntor envolve
+/// a política de retentativas, de modo que uma operação esgotada conta como uma falha consecutiva.
 /// </summary>
 public sealed class EstoqueResiliencePolicy
 {
-    public const string MeterName = "Korp.Faturamento.Resilience";
+    public const string NomeMedidor = "Korp.Faturamento.Resilience";
 
-    private static readonly Meter Meter = new(MeterName);
-    private static readonly Counter<long> RetryCounter = Meter.CreateCounter<long>(
+    private static readonly Meter Medidor = new(NomeMedidor);
+    private static readonly Counter<long> ContadorRetentativas = Medidor.CreateCounter<long>(
         "korp.faturamento.stock.retry",
         unit: "{attempt}",
-        description: "Retries issued to the stock service.");
-    private static readonly Counter<long> CircuitTransitionCounter = Meter.CreateCounter<long>(
+        description: "Retentativas enviadas ao serviço de estoque.");
+    private static readonly Counter<long> ContadorTransicoesCircuito = Medidor.CreateCounter<long>(
         "korp.faturamento.circuit_breaker.transition",
         unit: "{transition}",
-        description: "Stock circuit-breaker state transitions.");
+        description: "Transições de estado do circuit breaker de estoque.");
 
-    public static readonly IReadOnlyList<TimeSpan> RetryDelays = Array.AsReadOnly(
+    public static readonly IReadOnlyList<TimeSpan> AtrasosRetentativa = Array.AsReadOnly(
         new[]
         {
             TimeSpan.FromMilliseconds(200),
@@ -33,196 +33,196 @@ public sealed class EstoqueResiliencePolicy
             TimeSpan.FromMilliseconds(800),
         });
 
-    public static readonly TimeSpan AttemptTimeout = TimeSpan.FromSeconds(3);
-    public static readonly TimeSpan BreakDuration = TimeSpan.FromSeconds(30);
-    public const int FailuresBeforeBreaking = 3;
+    public static readonly TimeSpan TempoLimiteTentativa = TimeSpan.FromSeconds(3);
+    public static readonly TimeSpan DuracaoAberturaCircuito = TimeSpan.FromSeconds(30);
+    public const int FalhasParaAbrirCircuito = 3;
 
     private readonly ILogger<EstoqueResiliencePolicy> _logger;
-    private readonly AsyncCircuitBreakerPolicy<HttpResponseMessage> _circuitBreaker;
-    private readonly ObservableGauge<int> _circuitStateGauge;
-    private int _lastLoggedCircuitState = (int)CircuitState.Closed;
+    private readonly AsyncCircuitBreakerPolicy<HttpResponseMessage> _disjuntor;
+    private readonly ObservableGauge<int> _medidorEstadoCircuito;
+    private int _ultimoEstadoCircuitoRegistrado = (int)CircuitState.Closed;
 
     public EstoqueResiliencePolicy(ILogger<EstoqueResiliencePolicy> logger)
-        : this(logger, EstoqueResilienceSettings.Default)
+        : this(logger, EstoqueResilienceSettings.Padrao)
     {
     }
 
     public EstoqueResiliencePolicy(
         ILogger<EstoqueResiliencePolicy> logger,
-        EstoqueResilienceSettings settings)
+        EstoqueResilienceSettings configuracoes)
     {
         ArgumentNullException.ThrowIfNull(logger);
-        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(configuracoes);
 
         _logger = logger;
 
-        var timeout = Policy.TimeoutAsync<HttpResponseMessage>(
-            settings.AttemptTimeout,
+        var tempoLimite = Policy.TimeoutAsync<HttpResponseMessage>(
+            configuracoes.TempoLimiteTentativa,
             TimeoutStrategy.Optimistic);
 
-        var retry = CreateTransientPolicyBuilder()
+        var retentativa = CriarConstrutorPoliticaTransitoria()
             .WaitAndRetryAsync(
-                settings.RetryDelays,
-                onRetry: (outcome, delay, attempt, context) =>
+                configuracoes.AtrasosRetentativa,
+                onRetry: (resultado, atraso, tentativa, contexto) =>
                 {
-                    // A response which is about to be retried will never reach the
-                    // caller; dispose it now so its connection can be reused.
-                    outcome.Result?.Dispose();
-                    RetryCounter.Add(
+                    // Uma resposta que será repetida nunca chegará ao chamador;
+                    // descarte-a agora para que a conexão possa ser reutilizada.
+                    resultado.Result?.Dispose();
+                    ContadorRetentativas.Add(
                         1,
                         new KeyValuePair<string, object?>("dependency", "estoque"),
-                        new KeyValuePair<string, object?>("reason", Describe(outcome)));
+                        new KeyValuePair<string, object?>("reason", Descrever(resultado)));
                     _logger.LogWarning(
-                        "Retrying stock request. Attempt={Attempt} DelayMs={DelayMs} InvoiceId={InvoiceId} CorrelationId={CorrelationId} Reason={Reason}",
-                        attempt,
-                        delay.TotalMilliseconds,
-                        ReadContext(context, "InvoiceId"),
-                        ReadContext(context, "CorrelationId"),
-                        Describe(outcome));
+                        "Repetindo requisição ao serviço de estoque. Attempt={Attempt} DelayMs={DelayMs} InvoiceId={InvoiceId} CorrelationId={CorrelationId} Reason={Reason}",
+                        tentativa,
+                        atraso.TotalMilliseconds,
+                        LerContexto(contexto, "InvoiceId"),
+                        LerContexto(contexto, "CorrelationId"),
+                        Descrever(resultado));
                 });
 
-        _circuitBreaker = CreateTransientPolicyBuilder()
+        _disjuntor = CriarConstrutorPoliticaTransitoria()
             .CircuitBreakerAsync(
-                settings.FailuresBeforeBreaking,
-                settings.BreakDuration,
-                onBreak: (outcome, duration, context) =>
+                configuracoes.FalhasParaAbrirCircuito,
+                configuracoes.DuracaoAberturaCircuito,
+                onBreak: (resultado, duracao, contexto) =>
                 {
-                    var previousState = ExchangeLoggedState(CircuitState.Open);
-                    RecordCircuitTransition(CircuitState.Open);
+                    var estadoAnterior = TrocarEstadoRegistrado(CircuitState.Open);
+                    RegistrarTransicaoCircuito(CircuitState.Open);
                     _logger.LogWarning(
-                        "Stock circuit breaker transitioned. PreviousState={PreviousState} NewState={NewState} BreakDurationMs={BreakDurationMs} InvoiceId={InvoiceId} CorrelationId={CorrelationId} Reason={Reason}",
-                        previousState,
+                        "Circuit breaker do estoque alterou estado. PreviousState={PreviousState} NewState={NewState} BreakDurationMs={BreakDurationMs} InvoiceId={InvoiceId} CorrelationId={CorrelationId} Reason={Reason}",
+                        estadoAnterior,
                         CircuitState.Open,
-                        duration.TotalMilliseconds,
-                        ReadContext(context, "InvoiceId"),
-                        ReadContext(context, "CorrelationId"),
-                        Describe(outcome));
+                        duracao.TotalMilliseconds,
+                        LerContexto(contexto, "InvoiceId"),
+                        LerContexto(contexto, "CorrelationId"),
+                        Descrever(resultado));
                 },
-                onReset: context =>
+                onReset: contexto =>
                 {
-                    var previousState = ExchangeLoggedState(CircuitState.Closed);
-                    RecordCircuitTransition(CircuitState.Closed);
+                    var estadoAnterior = TrocarEstadoRegistrado(CircuitState.Closed);
+                    RegistrarTransicaoCircuito(CircuitState.Closed);
                     _logger.LogInformation(
-                        "Stock circuit breaker transitioned. PreviousState={PreviousState} NewState={NewState} InvoiceId={InvoiceId} CorrelationId={CorrelationId}",
-                        previousState,
+                        "Circuit breaker do estoque alterou estado. PreviousState={PreviousState} NewState={NewState} InvoiceId={InvoiceId} CorrelationId={CorrelationId}",
+                        estadoAnterior,
                         CircuitState.Closed,
-                        ReadContext(context, "InvoiceId"),
-                        ReadContext(context, "CorrelationId"));
+                        LerContexto(contexto, "InvoiceId"),
+                        LerContexto(contexto, "CorrelationId"));
                 },
                 onHalfOpen: () =>
                 {
-                    var previousState = ExchangeLoggedState(CircuitState.HalfOpen);
-                    RecordCircuitTransition(CircuitState.HalfOpen);
+                    var estadoAnterior = TrocarEstadoRegistrado(CircuitState.HalfOpen);
+                    RegistrarTransicaoCircuito(CircuitState.HalfOpen);
                     _logger.LogInformation(
-                        "Stock circuit breaker transitioned. PreviousState={PreviousState} NewState={NewState}",
-                        previousState,
+                        "Circuit breaker do estoque alterou estado. PreviousState={PreviousState} NewState={NewState}",
+                        estadoAnterior,
                         CircuitState.HalfOpen);
                 });
 
-        _circuitStateGauge = Meter.CreateObservableGauge(
+        _medidorEstadoCircuito = Medidor.CreateObservableGauge(
             "korp.faturamento.circuit_breaker.state",
             () => new Measurement<int>(
-                (int)_circuitBreaker.CircuitState,
+                (int)_disjuntor.CircuitState,
                 new KeyValuePair<string, object?>("dependency", "estoque")),
-            description: "Circuit state: 0=closed, 1=open, 2=half-open, 3=isolated.");
+            description: "Estado do circuito: 0=fechado, 1=aberto, 2=meio-aberto, 3=isolado.");
 
-        Pipeline = Policy.WrapAsync(_circuitBreaker, retry, timeout);
+        Pipeline = Policy.WrapAsync(_disjuntor, retentativa, tempoLimite);
     }
 
     public IAsyncPolicy<HttpResponseMessage> Pipeline { get; }
 
-    public CircuitState CircuitState => _circuitBreaker.CircuitState;
+    public CircuitState EstadoCircuito => _disjuntor.CircuitState;
 
-    private static PolicyBuilder<HttpResponseMessage> CreateTransientPolicyBuilder() =>
+    private static PolicyBuilder<HttpResponseMessage> CriarConstrutorPoliticaTransitoria() =>
         Policy<HttpResponseMessage>
             .Handle<HttpRequestException>()
             .Or<TimeoutRejectedException>()
-            .OrResult(IsTransientStatus);
+            .OrResult(EhStatusTransitorio);
 
-    private static bool IsTransientStatus(HttpResponseMessage response) =>
-        response.StatusCode is HttpStatusCode.RequestTimeout or
+    private static bool EhStatusTransitorio(HttpResponseMessage resposta) =>
+        resposta.StatusCode is HttpStatusCode.RequestTimeout or
             HttpStatusCode.TooManyRequests ||
-        (int)response.StatusCode >= 500;
+        (int)resposta.StatusCode >= 500;
 
-    private static string Describe(DelegateResult<HttpResponseMessage> outcome) =>
-        outcome.Exception?.GetType().Name ??
-        $"HTTP_{(int)outcome.Result!.StatusCode}";
+    private static string Descrever(DelegateResult<HttpResponseMessage> resultado) =>
+        resultado.Exception?.GetType().Name ??
+        $"HTTP_{(int)resultado.Result!.StatusCode}";
 
-    private static string ReadContext(Context context, string key) =>
-        context.TryGetValue(key, out var value) && value is not null
-            ? value.ToString() ?? string.Empty
+    private static string LerContexto(Context contexto, string chave) =>
+        contexto.TryGetValue(chave, out var valor) && valor is not null
+            ? valor.ToString() ?? string.Empty
             : string.Empty;
 
-    private CircuitState ExchangeLoggedState(CircuitState nextState) =>
+    private CircuitState TrocarEstadoRegistrado(CircuitState proximoEstado) =>
         (CircuitState)Interlocked.Exchange(
-            ref _lastLoggedCircuitState,
-            (int)nextState);
+            ref _ultimoEstadoCircuitoRegistrado,
+            (int)proximoEstado);
 
-    private static void RecordCircuitTransition(CircuitState nextState) =>
-        CircuitTransitionCounter.Add(
+    private static void RegistrarTransicaoCircuito(CircuitState proximoEstado) =>
+        ContadorTransicoesCircuito.Add(
             1,
             new KeyValuePair<string, object?>("dependency", "estoque"),
             new KeyValuePair<string, object?>(
                 "new_state",
-                nextState.ToString().ToLowerInvariant()));
+                proximoEstado.ToString().ToLowerInvariant()));
 }
 
 public sealed class EstoqueResilienceSettings
 {
-    public static EstoqueResilienceSettings Default { get; } = new(
-        EstoqueResiliencePolicy.RetryDelays,
-        EstoqueResiliencePolicy.AttemptTimeout,
-        EstoqueResiliencePolicy.BreakDuration,
-        EstoqueResiliencePolicy.FailuresBeforeBreaking);
+    public static EstoqueResilienceSettings Padrao { get; } = new(
+        EstoqueResiliencePolicy.AtrasosRetentativa,
+        EstoqueResiliencePolicy.TempoLimiteTentativa,
+        EstoqueResiliencePolicy.DuracaoAberturaCircuito,
+        EstoqueResiliencePolicy.FalhasParaAbrirCircuito);
 
     public EstoqueResilienceSettings(
-        IEnumerable<TimeSpan> retryDelays,
-        TimeSpan attemptTimeout,
-        TimeSpan breakDuration,
-        int failuresBeforeBreaking)
+        IEnumerable<TimeSpan> atrasosRetentativa,
+        TimeSpan tempoLimiteTentativa,
+        TimeSpan duracaoAberturaCircuito,
+        int falhasParaAbrirCircuito)
     {
-        ArgumentNullException.ThrowIfNull(retryDelays);
+        ArgumentNullException.ThrowIfNull(atrasosRetentativa);
 
-        var delays = retryDelays.ToArray();
-        if (delays.Length != 3 || delays.Any(delay => delay < TimeSpan.Zero))
+        var atrasos = atrasosRetentativa.ToArray();
+        if (atrasos.Length != 3 || atrasos.Any(atraso => atraso < TimeSpan.Zero))
         {
             throw new ArgumentException(
-                "Exactly three non-negative retry delays are required.",
-                nameof(retryDelays));
+                "São obrigatórios exatamente três atrasos de retentativa não negativos.",
+                nameof(atrasosRetentativa));
         }
 
-        if (attemptTimeout <= TimeSpan.Zero)
+        if (tempoLimiteTentativa <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(attemptTimeout),
-                "The attempt timeout must be positive.");
+                nameof(tempoLimiteTentativa),
+                "O tempo limite da tentativa deve ser positivo.");
         }
 
-        if (breakDuration <= TimeSpan.Zero)
+        if (duracaoAberturaCircuito <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(breakDuration),
-                "The circuit break duration must be positive.");
+                nameof(duracaoAberturaCircuito),
+                "A duração de abertura do circuito deve ser positiva.");
         }
 
-        if (failuresBeforeBreaking <= 0)
+        if (falhasParaAbrirCircuito <= 0)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(failuresBeforeBreaking),
-                "The circuit failure threshold must be positive.");
+                nameof(falhasParaAbrirCircuito),
+                "O limite de falhas do circuito deve ser positivo.");
         }
 
-        RetryDelays = Array.AsReadOnly(delays);
-        AttemptTimeout = attemptTimeout;
-        BreakDuration = breakDuration;
-        FailuresBeforeBreaking = failuresBeforeBreaking;
+        AtrasosRetentativa = Array.AsReadOnly(atrasos);
+        TempoLimiteTentativa = tempoLimiteTentativa;
+        DuracaoAberturaCircuito = duracaoAberturaCircuito;
+        FalhasParaAbrirCircuito = falhasParaAbrirCircuito;
     }
 
-    public IReadOnlyList<TimeSpan> RetryDelays { get; }
+    public IReadOnlyList<TimeSpan> AtrasosRetentativa { get; }
 
-    public TimeSpan AttemptTimeout { get; }
+    public TimeSpan TempoLimiteTentativa { get; }
 
-    public TimeSpan BreakDuration { get; }
+    public TimeSpan DuracaoAberturaCircuito { get; }
 
-    public int FailuresBeforeBreaking { get; }
+    public int FalhasParaAbrirCircuito { get; }
 }

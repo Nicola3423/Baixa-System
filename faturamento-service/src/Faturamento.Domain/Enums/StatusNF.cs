@@ -8,9 +8,9 @@ public enum StatusNF
 
 public static class StatusNFStorage
 {
-    public static bool TryParse(string? value, out StatusNF status)
+    public static bool TentarInterpretar(string? valor, out StatusNF status)
     {
-        switch (value)
+        switch (valor)
         {
             case "ABERTA":
                 status = StatusNF.Aberta;
@@ -24,7 +24,7 @@ public static class StatusNFStorage
         }
     }
 
-    public static string ToDatabaseValue(this StatusNF status) => status switch
+    public static string ParaValorBanco(this StatusNF status) => status switch
     {
         StatusNF.Aberta => "ABERTA",
         StatusNF.Fechada => "FECHADA",

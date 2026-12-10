@@ -12,6 +12,6 @@ public sealed class EstoqueDbContextModelSnapshot : ModelSnapshot
     {
         modelBuilder.HasAnnotation("ProductVersion", "8.0.11");
         modelBuilder.HasAnnotation("Relational:MaxIdentifierLength", 63);
-        EstoqueDbContext.ConfigureModel(modelBuilder);
+        EstoqueDbContext.ConfigurarModelo(modelBuilder);
     }
 }

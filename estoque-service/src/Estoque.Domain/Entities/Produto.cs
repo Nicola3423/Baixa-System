@@ -10,19 +10,19 @@ public sealed class Produto
         ProdutoCodigo codigo,
         ProdutoDescricao descricao,
         int saldo,
-        long version,
-        DateTimeOffset createdAt,
-        DateTimeOffset updatedAt,
-        DateTimeOffset? deletedAt)
+        long versao,
+        DateTimeOffset criadoEm,
+        DateTimeOffset atualizadoEm,
+        DateTimeOffset? excluidoEm)
     {
         Id = id;
         Codigo = codigo;
         Descricao = descricao;
         Saldo = saldo;
-        Version = version;
-        CreatedAt = createdAt;
-        UpdatedAt = updatedAt;
-        DeletedAt = deletedAt;
+        Versao = versao;
+        CriadoEm = criadoEm;
+        AtualizadoEm = atualizadoEm;
+        ExcluidoEm = excluidoEm;
     }
 
     public Guid Id { get; }
@@ -33,102 +33,101 @@ public sealed class Produto
 
     public int Saldo { get; }
 
-    public long Version { get; }
+    public long Versao { get; }
 
-    public DateTimeOffset CreatedAt { get; }
+    public DateTimeOffset CriadoEm { get; }
 
-    public DateTimeOffset UpdatedAt { get; }
+    public DateTimeOffset AtualizadoEm { get; }
 
-    public DateTimeOffset? DeletedAt { get; }
+    public DateTimeOffset? ExcluidoEm { get; }
 
-    public static Result<Produto> Create(
+    public static Resultado<Produto> Criar(
         string? codigo,
         string? descricao,
         int saldo,
-        TimeProvider timeProvider)
+        TimeProvider provedorTempo)
     {
-        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(provedorTempo);
 
-        var codigoResult = ProdutoCodigo.Create(codigo);
-        if (codigoResult.IsFailure)
+        var resultadoCodigo = ProdutoCodigo.Criar(codigo);
+        if (resultadoCodigo.EhFalha)
         {
-            return Result<Produto>.Failure(codigoResult.Error);
+            return Resultado<Produto>.Falha(resultadoCodigo.Erro);
         }
 
-        var descricaoResult = ProdutoDescricao.Create(descricao);
-        if (descricaoResult.IsFailure)
+        var resultadoDescricao = ProdutoDescricao.Criar(descricao);
+        if (resultadoDescricao.EhFalha)
         {
-            return Result<Produto>.Failure(descricaoResult.Error);
+            return Resultado<Produto>.Falha(resultadoDescricao.Erro);
         }
 
         if (saldo < 0)
         {
-            return Result<Produto>.Failure(Errors.InvalidStock);
+            return Resultado<Produto>.Falha(ErrosDominio.SaldoInvalido);
         }
 
-        var now = timeProvider.GetUtcNow();
-        return Result<Produto>.Success(new Produto(
+        var agora = provedorTempo.GetUtcNow();
+        return Resultado<Produto>.Sucesso(new Produto(
             Guid.NewGuid(),
-            codigoResult.Value!,
-            descricaoResult.Value!,
+            resultadoCodigo.Valor!,
+            resultadoDescricao.Valor!,
             saldo,
             1,
-            now,
-            now,
+            agora,
+            agora,
             null));
     }
 
-    public static Result<Produto> Restore(
+    public static Resultado<Produto> Restaurar(
         Guid id,
         string? codigo,
         string? descricao,
         int saldo,
-        long version,
-        DateTimeOffset createdAt,
-        DateTimeOffset updatedAt,
-        DateTimeOffset? deletedAt)
+        long versao,
+        DateTimeOffset criadoEm,
+        DateTimeOffset atualizadoEm,
+        DateTimeOffset? excluidoEm)
     {
         if (id == Guid.Empty)
         {
-            return Result<Produto>.Failure(Errors.InvalidProductId);
+            return Resultado<Produto>.Falha(ErrosDominio.IdProdutoInvalido);
         }
 
-        var codigoResult = ProdutoCodigo.Create(codigo);
-        if (codigoResult.IsFailure)
+        var resultadoCodigo = ProdutoCodigo.Criar(codigo);
+        if (resultadoCodigo.EhFalha)
         {
-            return Result<Produto>.Failure(codigoResult.Error);
+            return Resultado<Produto>.Falha(resultadoCodigo.Erro);
         }
 
-        var descricaoResult = ProdutoDescricao.Create(descricao);
-        if (descricaoResult.IsFailure)
+        var resultadoDescricao = ProdutoDescricao.Criar(descricao);
+        if (resultadoDescricao.EhFalha)
         {
-            return Result<Produto>.Failure(descricaoResult.Error);
+            return Resultado<Produto>.Falha(resultadoDescricao.Erro);
         }
 
         if (saldo < 0)
         {
-            return Result<Produto>.Failure(Errors.InvalidStock);
+            return Resultado<Produto>.Falha(ErrosDominio.SaldoInvalido);
         }
 
-        if (version <= 0)
+        if (versao <= 0)
         {
-            return Result<Produto>.Failure(Errors.InvalidVersion);
+            return Resultado<Produto>.Falha(ErrosDominio.VersaoInvalida);
         }
 
-        if (deletedAt.HasValue && deletedAt.Value < createdAt)
+        if (excluidoEm.HasValue && excluidoEm.Value < criadoEm)
         {
-            return Result<Produto>.Failure(Errors.InvalidDeletionDate);
+            return Resultado<Produto>.Falha(ErrosDominio.DataExclusaoInvalida);
         }
 
-        return Result<Produto>.Success(new Produto(
+        return Resultado<Produto>.Sucesso(new Produto(
             id,
-            codigoResult.Value!,
-            descricaoResult.Value!,
+            resultadoCodigo.Valor!,
+            resultadoDescricao.Valor!,
             saldo,
-            version,
-            createdAt,
-            updatedAt,
-            deletedAt));
+            versao,
+            criadoEm,
+            atualizadoEm,
+            excluidoEm));
     }
 }
-

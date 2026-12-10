@@ -8,7 +8,7 @@ public sealed class RedisFactAttribute : FactAttribute
         if (string.IsNullOrWhiteSpace(
                 Environment.GetEnvironmentVariable("REDIS_TEST_URL")))
         {
-            Skip = "Set REDIS_TEST_URL to run Redis integration tests.";
+            Skip = "Defina REDIS_TEST_URL para executar os testes de integração do Redis.";
         }
     }
 }

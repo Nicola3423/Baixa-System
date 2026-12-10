@@ -1,4 +1,3 @@
-using Estoque.Api.Errors;
 using Estoque.Api.Health;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -9,24 +8,24 @@ namespace Estoque.Api.Controllers;
 [AllowAnonymous]
 public sealed class HealthController : ControllerBase
 {
-    private static readonly TimeSpan ReadinessTimeout = TimeSpan.FromSeconds(5);
-    private readonly IDatabaseReadinessProbe _database;
+    private static readonly TimeSpan TempoLimiteProntidao = TimeSpan.FromSeconds(5);
+    private readonly IDatabaseReadinessProbe _bancoDados;
     private readonly IRedisReadinessProbe _redis;
     private readonly ILogger<HealthController> _logger;
 
     public HealthController(
-        IDatabaseReadinessProbe database,
+        IDatabaseReadinessProbe bancoDados,
         IRedisReadinessProbe redis,
         ILogger<HealthController> logger)
     {
-        _database = database;
+        _bancoDados = bancoDados;
         _redis = redis;
         _logger = logger;
     }
 
     [HttpGet("/health")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public IActionResult Health()
+    public IActionResult Saude()
     {
         Response.Headers.CacheControl = "no-store";
         return Ok(new
@@ -39,33 +38,33 @@ public sealed class HealthController : ControllerBase
     [HttpGet("/ready")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> Ready(CancellationToken cancellationToken)
+    public async Task<IActionResult> Prontidao(CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ReadinessTimeout);
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TempoLimiteProntidao);
 
-        var databaseTask = CheckSafelyAsync("postgresql", _database.CheckAsync, timeout.Token);
-        var redisTask = CheckSafelyAsync("redis", _redis.CheckAsync, timeout.Token);
-        await Task.WhenAll(databaseTask, redisTask).ConfigureAwait(false);
+        var tarefaBanco = VerificarComSegurancaAsync("postgresql", _bancoDados.VerificarAsync, tempoLimite.Token);
+        var tarefaRedis = VerificarComSegurancaAsync("redis", _redis.VerificarAsync, tempoLimite.Token);
+        await Task.WhenAll(tarefaBanco, tarefaRedis).ConfigureAwait(false);
 
-        var databaseReady = await databaseTask.ConfigureAwait(false);
-        var redisReady = await redisTask.ConfigureAwait(false);
-        if (databaseReady)
+        var bancoPronto = await tarefaBanco.ConfigureAwait(false);
+        var redisPronto = await tarefaRedis.ConfigureAwait(false);
+        if (bancoPronto)
         {
             return Ok(new
             {
-                status = redisReady ? "ok" : "degraded",
+                status = redisPronto ? "ok" : "degraded",
                 checks = new
                 {
                     database = "ok",
-                    redis = redisReady ? "ok" : "degraded",
+                    redis = redisPronto ? "ok" : "degraded",
                 },
-                degradedDependencies = redisReady ? Array.Empty<string>() : ["redis"],
+                degradedDependencies = redisPronto ? Array.Empty<string>() : ["redis"],
             });
         }
 
-        var problem = new ProblemDetails
+        var problema = new ProblemDetails
         {
             Type = "urn:problem:estoque:service:not-ready",
             Title = "Serviço indisponível",
@@ -73,44 +72,44 @@ public sealed class HealthController : ControllerBase
             Detail = "A dependência obrigatória PostgreSQL não está disponível.",
             Instance = Request.Path,
         };
-        problem.Extensions["errorCode"] = "service.not_ready";
-        problem.Extensions["correlationId"] = HttpContext.TraceIdentifier;
-        problem.Extensions["checks"] = new
+        problema.Extensions["errorCode"] = "service.not_ready";
+        problema.Extensions["correlationId"] = HttpContext.TraceIdentifier;
+        problema.Extensions["checks"] = new
         {
-            database = databaseReady ? "ok" : "error",
-            redis = redisReady ? "ok" : "degraded",
+            database = bancoPronto ? "ok" : "error",
+            redis = redisPronto ? "ok" : "degraded",
         };
         Response.Headers.RetryAfter = "5";
 
-        return new ObjectResult(problem)
+        return new ObjectResult(problema)
         {
             StatusCode = StatusCodes.Status503ServiceUnavailable,
             ContentTypes = { "application/problem+json" },
         };
     }
 
-    private async Task<bool> CheckSafelyAsync(
-        string dependency,
-        Func<CancellationToken, Task<bool>> check,
+    private async Task<bool> VerificarComSegurancaAsync(
+        string dependencia,
+        Func<CancellationToken, Task<bool>> verificacao,
         CancellationToken cancellationToken)
     {
         try
         {
-            return await check(cancellationToken).ConfigureAwait(false);
+            return await verificacao(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             _logger.LogWarning(
-                "Readiness check timed out or was cancelled. Dependency={Dependency}",
-                dependency);
+                "Verificação de prontidão expirou ou foi cancelada. Dependency={Dependency}",
+                dependencia);
             return false;
         }
-        catch (Exception exception)
+        catch (Exception excecao)
         {
             _logger.LogWarning(
-                "Readiness check failed. Dependency={Dependency} ExceptionType={ExceptionType}",
-                dependency,
-                exception.GetType().Name);
+                "Falha na verificação de prontidão. Dependency={Dependency} ExceptionType={ExceptionType}",
+                dependencia,
+                excecao.GetType().Name);
             return false;
         }
     }

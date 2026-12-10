@@ -3,14 +3,14 @@ using Faturamento.Application.UseCases;
 
 namespace Faturamento.Api.Contracts;
 
-public sealed record NotaItemRequest(
+public sealed record ItemNotaRequest(
     Guid ProdutoId,
     [param: Range(1, int.MaxValue)] int Quantidade);
 
-public sealed record CreateNotaRequest(
-    [param: Required, MinLength(1), MaxLength(NotaUseCases.MaxItems)]
-    IReadOnlyList<NotaItemRequest>? Itens);
+public sealed record CriarNotaRequest(
+    [param: Required, MinLength(1), MaxLength(NotaUseCases.MaximoItens)]
+    IReadOnlyList<ItemNotaRequest>? Itens);
 
-public sealed record UpdateNotaRequest(
-    [param: Required, MinLength(1), MaxLength(NotaUseCases.MaxItems)]
-    IReadOnlyList<NotaItemRequest>? Itens);
+public sealed record AtualizarNotaRequest(
+    [param: Required, MinLength(1), MaxLength(NotaUseCases.MaximoItens)]
+    IReadOnlyList<ItemNotaRequest>? Itens);

@@ -6,157 +6,157 @@ namespace Faturamento.Domain.Tests;
 
 public sealed class NotaFiscalTests
 {
-    private static readonly DateTimeOffset CreatedAt =
+    private static readonly DateTimeOffset CriadoEm =
         new(2026, 8, 14, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void Restore_AcceptsConsistentOpenInvoice()
+    public void Restaurar_AceitaNotaAbertaConsistente()
     {
-        var invoiceId = Guid.NewGuid();
-        var item = Item(invoiceId);
+        var notaId = Guid.NewGuid();
+        var item = CriarItem(notaId);
 
-        var result = NotaFiscal.Restore(
-            invoiceId,
+        var resultado = NotaFiscal.Restaurar(
+            notaId,
             42,
             StatusNF.Aberta,
             [item],
-            CreatedAt,
-            CreatedAt,
+            CriadoEm,
+            CriadoEm,
             null);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal(StatusNF.Aberta, result.Value!.Status);
-        Assert.Single(result.Value.Itens);
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal(StatusNF.Aberta, resultado.Valor!.Status);
+        Assert.Single(resultado.Valor.Itens);
     }
 
     [Fact]
-    public void Restore_RejectsItemFromAnotherInvoice()
+    public void Restaurar_RejeitaItemDeOutraNota()
     {
-        var result = NotaFiscal.Restore(
+        var resultado = NotaFiscal.Restaurar(
             Guid.NewGuid(),
             42,
             StatusNF.Aberta,
-            [Item(Guid.NewGuid())],
-            CreatedAt,
-            CreatedAt,
+            [CriarItem(Guid.NewGuid())],
+            CriadoEm,
+            CriadoEm,
             null);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.ItemInvoiceMismatch, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.ItemOutraNota, resultado.Erro);
     }
 
     [Theory]
     [InlineData(StatusNF.Aberta, true)]
     [InlineData(StatusNF.Fechada, false)]
-    public void Restore_EnforcesClosingDateForStatus(StatusNF status, bool hasClosingDate)
+    public void Restaurar_ValidaDataFechamentoPorStatus(StatusNF status, bool possuiDataFechamento)
     {
-        var invoiceId = Guid.NewGuid();
-        var result = NotaFiscal.Restore(
-            invoiceId,
+        var notaId = Guid.NewGuid();
+        var resultado = NotaFiscal.Restaurar(
+            notaId,
             42,
             status,
-            [Item(invoiceId)],
-            CreatedAt,
-            CreatedAt,
-            hasClosingDate ? CreatedAt : null);
+            [CriarItem(notaId)],
+            CriadoEm,
+            CriadoEm,
+            possuiDataFechamento ? CriadoEm : null);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidInvoiceDates, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.DatasNotaInvalidas, resultado.Erro);
     }
 
     [Fact]
-    public void ValidateForPrinting_RejectsInvoiceWithoutItems()
+    public void ValidarParaImpressao_RejeitaNotaSemItens()
     {
-        var invoice = NotaFiscal.Restore(
+        var nota = NotaFiscal.Restaurar(
             Guid.NewGuid(),
             42,
             StatusNF.Aberta,
             [],
-            CreatedAt,
-            CreatedAt,
-            null).Value!;
+            CriadoEm,
+            CriadoEm,
+            null).Valor!;
 
-        var result = invoice.ValidateForPrinting();
+        var resultado = nota.ValidarParaImpressao();
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvoiceHasNoItems, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.NotaSemItens, resultado.Erro);
     }
 
     [Fact]
-    public void Fechar_TransitionsOpenInvoiceAndPreservesItems()
+    public void Fechar_TransicionaNotaAbertaEPreservaItens()
     {
-        var invoiceId = Guid.NewGuid();
-        var invoice = NotaFiscal.Restore(
-            invoiceId,
+        var notaId = Guid.NewGuid();
+        var nota = NotaFiscal.Restaurar(
+            notaId,
             42,
             StatusNF.Aberta,
-            [Item(invoiceId)],
-            CreatedAt,
-            CreatedAt,
-            null).Value!;
-        var closedAt = CreatedAt.AddMinutes(1);
+            [CriarItem(notaId)],
+            CriadoEm,
+            CriadoEm,
+            null).Valor!;
+        var fechadaEm = CriadoEm.AddMinutes(1);
 
-        var result = invoice.Fechar(closedAt);
+        var resultado = nota.Fechar(fechadaEm);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal(StatusNF.Fechada, result.Value!.Status);
-        Assert.Equal(closedAt, result.Value.FechadaAt);
-        Assert.Equal(closedAt, result.Value.UpdatedAt);
-        Assert.Single(result.Value.Itens);
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal(StatusNF.Fechada, resultado.Valor!.Status);
+        Assert.Equal(fechadaEm, resultado.Valor.FechadaEm);
+        Assert.Equal(fechadaEm, resultado.Valor.AtualizadoEm);
+        Assert.Single(resultado.Valor.Itens);
     }
 
     [Fact]
-    public void Fechar_RejectsAlreadyClosedInvoice()
+    public void Fechar_RejeitaNotaJaFechada()
     {
-        var invoiceId = Guid.NewGuid();
-        var invoice = NotaFiscal.Restore(
-            invoiceId,
+        var notaId = Guid.NewGuid();
+        var nota = NotaFiscal.Restaurar(
+            notaId,
             42,
             StatusNF.Fechada,
-            [Item(invoiceId)],
-            CreatedAt,
-            CreatedAt,
-            CreatedAt).Value!;
+            [CriarItem(notaId)],
+            CriadoEm,
+            CriadoEm,
+            CriadoEm).Valor!;
 
-        var result = invoice.Fechar(CreatedAt.AddMinutes(1));
+        var resultado = nota.Fechar(CriadoEm.AddMinutes(1));
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvoiceNotOpen, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.NotaNaoAberta, resultado.Erro);
     }
 
     [Theory]
     [InlineData("ABERTA", StatusNF.Aberta)]
     [InlineData("FECHADA", StatusNF.Fechada)]
-    public void StatusStorage_RoundTripsDatabaseValues(string stored, StatusNF expected)
+    public void StatusNFStorage_ConverteValoresBancoIdaEVolta(string armazenado, StatusNF esperado)
     {
-        Assert.True(StatusNFStorage.TryParse(stored, out var parsed));
-        Assert.Equal(expected, parsed);
-        Assert.Equal(stored, parsed.ToDatabaseValue());
+        Assert.True(StatusNFStorage.TentarInterpretar(armazenado, out var interpretado));
+        Assert.Equal(esperado, interpretado);
+        Assert.Equal(armazenado, interpretado.ParaValorBanco());
     }
 
     [Fact]
-    public void ItemRestore_RejectsNonPositiveQuantity()
+    public void ItemNotaRestaurar_RejeitaQuantidadeNaoPositiva()
     {
-        var item = ItemNota.Restore(
+        var item = ItemNota.Restaurar(
             Guid.NewGuid(),
             Guid.NewGuid(),
             Guid.NewGuid(),
             "SKU-1",
             "Produto",
             0,
-            CreatedAt);
+            CriadoEm);
 
-        Assert.True(item.IsFailure);
-        Assert.Equal(Errors.InvalidItemQuantity, item.Error);
+        Assert.True(item.EhFalha);
+        Assert.Equal(ErrosDominio.QuantidadeItemInvalida, item.Erro);
     }
 
-    private static ItemNota Item(Guid invoiceId, int quantity = 2) =>
-        ItemNota.Restore(
+    private static ItemNota CriarItem(Guid notaId, int quantidade = 2) =>
+        ItemNota.Restaurar(
             Guid.NewGuid(),
-            invoiceId,
+            notaId,
             Guid.NewGuid(),
             "SKU-1",
             "Produto",
-            quantity,
-            CreatedAt).Value!;
+            quantidade,
+            CriadoEm).Valor!;
 }

@@ -5,14 +5,14 @@ namespace Estoque.Infrastructure.IntegrationTests;
 public sealed class RedisIntegrationTests
 {
     [RedisFact]
-    public async Task ConnectionManager_PingsTheNativeRedisService()
+    public async Task GerenciadorConexao_RespondePingDoServicoRedisNativo()
     {
-        var connectionString = Environment.GetEnvironmentVariable("REDIS_TEST_URL")!;
-        await using var manager = new RedisConnectionManager(connectionString);
+        var stringConexao = Environment.GetEnvironmentVariable("REDIS_TEST_URL")!;
+        await using var gerenciador = new RedisConnectionManager(stringConexao);
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var healthy = await manager.IsHealthyAsync(timeout.Token);
+        using var tempoLimite = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var saudavel = await gerenciador.EstaSaudavelAsync(tempoLimite.Token);
 
-        Assert.True(healthy);
+        Assert.True(saudavel);
     }
 }

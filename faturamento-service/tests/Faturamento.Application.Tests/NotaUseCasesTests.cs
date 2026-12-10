@@ -9,288 +9,288 @@ namespace Faturamento.Application.Tests;
 
 public sealed class NotaUseCasesTests
 {
-    private static readonly DateTimeOffset Now =
+    private static readonly DateTimeOffset Agora =
         new(2026, 8, 16, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task Create_PersistsAuthoritativeStockSnapshotAndForwardsRequestMetadata()
+    public async Task Criar_PersisteSnapshotAutoritativoDoEstoqueEPropagaMetadados()
     {
-        var productId = Guid.NewGuid();
-        var repository = new FakeNotaRepository();
-        var stock = new FakeEstoqueClient
+        var produtoId = Guid.NewGuid();
+        var repositorio = new RepositorioNotaFake();
+        var estoque = new EstoqueClientFake
         {
-            ResolveResult = Result<IReadOnlyList<ProdutoSnapshot>>.Success(
-                [new ProdutoSnapshot(productId, " SKU-AUTH ", " Produto autoritativo ")]),
+            ResultadoResolucao = Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso(
+                [new ProdutoSnapshot(produtoId, " SKU-AUTH ", " Produto autoritativo ")]),
         };
-        var useCases = CreateUseCases(repository, stock);
+        var casosUso = CriarCasosUso(repositorio, estoque);
 
-        var result = await useCases.CreateAsync(
-            new CreateNotaCommand([new NotaItemCommand(productId, 2)]),
+        var resultado = await casosUso.CriarAsync(
+            new CriarNotaCommand([new NotaItemCommand(produtoId, 2)]),
             "corr-create:123",
             "Bearer jwt-token",
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        var item = Assert.Single(repository.LastItems!);
+        Assert.True(resultado.EhSucesso);
+        var item = Assert.Single(repositorio.UltimosItens!);
         Assert.Equal("SKU-AUTH", item.ProdutoCodigo);
         Assert.Equal("Produto autoritativo", item.ProdutoDescricao);
-        Assert.Equal("ABERTA", result.Value!.Status);
-        Assert.Equal([productId], stock.LastResolvedIds);
-        Assert.Equal("corr-create:123", stock.LastCorrelationId);
-        Assert.Equal("Bearer jwt-token", stock.LastAuthorization);
-        Assert.Equal(1, repository.CreateCalls);
+        Assert.Equal("ABERTA", resultado.Valor!.Status);
+        Assert.Equal([produtoId], estoque.UltimosIdsResolvidos);
+        Assert.Equal("corr-create:123", estoque.UltimoCorrelationId);
+        Assert.Equal("Bearer jwt-token", estoque.UltimaAutorizacao);
+        Assert.Equal(1, repositorio.ChamadasCriar);
     }
 
     [Fact]
-    public async Task Create_RejectsDuplicateProductsBeforeCallingStockOrRepository()
+    public async Task Criar_RejeitaProdutosDuplicadosAntesDeChamarEstoqueOuRepositorio()
     {
-        var repository = new FakeNotaRepository();
-        var stock = new FakeEstoqueClient();
-        var useCases = CreateUseCases(repository, stock);
-        var productId = Guid.NewGuid();
+        var repositorio = new RepositorioNotaFake();
+        var estoque = new EstoqueClientFake();
+        var casosUso = CriarCasosUso(repositorio, estoque);
+        var produtoId = Guid.NewGuid();
 
-        var result = await useCases.CreateAsync(
-            new CreateNotaCommand(
+        var resultado = await casosUso.CriarAsync(
+            new CriarNotaCommand(
             [
-                new NotaItemCommand(productId, 1),
-                new NotaItemCommand(productId, 2),
+                new NotaItemCommand(produtoId, 1),
+                new NotaItemCommand(produtoId, 2),
             ]),
             "corr-duplicate",
             "Bearer token",
             CancellationToken.None);
 
-        Assert.Equal(Errors.DuplicateItemProduct, result.Error);
-        Assert.Equal(0, stock.ResolveCalls);
-        Assert.Equal(0, repository.CreateCalls);
+        Assert.Equal(ErrosDominio.ProdutoDuplicadoNaNota, resultado.Erro);
+        Assert.Equal(0, estoque.ChamadasResolver);
+        Assert.Equal(0, repositorio.ChamadasCriar);
     }
 
     [Fact]
-    public async Task Create_RejectsMoreThanMaximumItemsBeforeCallingStockOrRepository()
+    public async Task Criar_RejeitaExcessoDeItensAntesDeChamarEstoqueOuRepositorio()
     {
-        var repository = new FakeNotaRepository();
-        var stock = new FakeEstoqueClient();
-        var useCases = CreateUseCases(repository, stock);
-        var items = Enumerable.Range(0, NotaUseCases.MaxItems + 1)
+        var repositorio = new RepositorioNotaFake();
+        var estoque = new EstoqueClientFake();
+        var casosUso = CriarCasosUso(repositorio, estoque);
+        var itens = Enumerable.Range(0, NotaUseCases.MaximoItens + 1)
             .Select(_ => new NotaItemCommand(Guid.NewGuid(), 1))
             .ToArray();
 
-        var result = await useCases.CreateAsync(
-            new CreateNotaCommand(items),
+        var resultado = await casosUso.CriarAsync(
+            new CriarNotaCommand(itens),
             "corr-too-many-items",
             "Bearer token",
             CancellationToken.None);
 
-        Assert.Equal(Errors.TooManyInvoiceItems, result.Error);
-        Assert.Equal(0, stock.ResolveCalls);
-        Assert.Equal(0, repository.CreateCalls);
+        Assert.Equal(ErrosDominio.LimiteItensNotaExcedido, resultado.Erro);
+        Assert.Equal(0, estoque.ChamadasResolver);
+        Assert.Equal(0, repositorio.ChamadasCriar);
     }
 
     [Fact]
-    public async Task Create_DoesNotPersistWhenStockResolutionFails()
+    public async Task Criar_NaoPersisteQuandoResolucaoNoEstoqueFalha()
     {
-        var repository = new FakeNotaRepository();
-        var stock = new FakeEstoqueClient
+        var repositorio = new RepositorioNotaFake();
+        var estoque = new EstoqueClientFake
         {
-            ResolveResult = Result<IReadOnlyList<ProdutoSnapshot>>.Failure(
-                Errors.StockUnavailable),
+            ResultadoResolucao = Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(
+                ErrosDominio.EstoqueIndisponivel),
         };
-        var useCases = CreateUseCases(repository, stock);
+        var casosUso = CriarCasosUso(repositorio, estoque);
 
-        var result = await useCases.CreateAsync(
-            new CreateNotaCommand([new NotaItemCommand(Guid.NewGuid(), 1)]),
+        var resultado = await casosUso.CriarAsync(
+            new CriarNotaCommand([new NotaItemCommand(Guid.NewGuid(), 1)]),
             "corr-stock-failure",
             "Bearer token",
             CancellationToken.None);
 
-        Assert.Equal(Errors.StockUnavailable, result.Error);
-        Assert.Equal(1, stock.ResolveCalls);
-        Assert.Equal(0, repository.CreateCalls);
+        Assert.Equal(ErrosDominio.EstoqueIndisponivel, resultado.Erro);
+        Assert.Equal(1, estoque.ChamadasResolver);
+        Assert.Equal(0, repositorio.ChamadasCriar);
     }
 
     [Fact]
-    public async Task Update_ResolvesSnapshotBeforeReplacingItems()
+    public async Task Atualizar_ResolveSnapshotAntesDeSubstituirItens()
     {
-        var invoiceId = Guid.NewGuid();
-        var productId = Guid.NewGuid();
-        var repository = new FakeNotaRepository();
-        var stock = new FakeEstoqueClient
+        var notaId = Guid.NewGuid();
+        var produtoId = Guid.NewGuid();
+        var repositorio = new RepositorioNotaFake();
+        var estoque = new EstoqueClientFake
         {
-            ResolveResult = Result<IReadOnlyList<ProdutoSnapshot>>.Success(
-                [new ProdutoSnapshot(productId, "SKU-UPDATED", "Produto atualizado")]),
+            ResultadoResolucao = Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso(
+                [new ProdutoSnapshot(produtoId, "SKU-UPDATED", "Produto atualizado")]),
         };
-        var useCases = CreateUseCases(repository, stock);
+        var casosUso = CriarCasosUso(repositorio, estoque);
 
-        var result = await useCases.UpdateAsync(
-            new UpdateNotaCommand(invoiceId, [new NotaItemCommand(productId, 4)]),
+        var resultado = await casosUso.AtualizarAsync(
+            new AtualizarNotaCommand(notaId, [new NotaItemCommand(produtoId, 4)]),
             "corr-update",
             "Bearer update-token",
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        var item = Assert.Single(repository.LastItems!);
+        Assert.True(resultado.EhSucesso);
+        var item = Assert.Single(repositorio.UltimosItens!);
         Assert.Equal("SKU-UPDATED", item.ProdutoCodigo);
         Assert.Equal("Produto atualizado", item.ProdutoDescricao);
         Assert.Equal(4, item.Quantidade);
-        Assert.Equal(1, repository.ReplaceCalls);
-        Assert.Equal("corr-update", stock.LastCorrelationId);
-        Assert.Equal("Bearer update-token", stock.LastAuthorization);
+        Assert.Equal(1, repositorio.ChamadasSubstituir);
+        Assert.Equal("corr-update", estoque.UltimoCorrelationId);
+        Assert.Equal("Bearer update-token", estoque.UltimaAutorizacao);
     }
 
     [Fact]
-    public async Task List_UsesDescendingKeysetAndReturnsOpaqueNextCursor()
+    public async Task Listar_UsaPaginacaoKeysetDecrescenteERetornaProximoCursorOpaco()
     {
-        var repository = new FakeNotaRepository
+        var repositorio = new RepositorioNotaFake
         {
-            ListResult = Result<IReadOnlyList<NotaFiscal>>.Success(
+            ResultadoListagem = Resultado<IReadOnlyList<NotaFiscal>>.Sucesso(
             [
-                CreateInvoice(30),
-                CreateInvoice(29),
-                CreateInvoice(28),
+                CriarNota(30),
+                CriarNota(29),
+                CriarNota(28),
             ]),
         };
-        var useCases = CreateUseCases(repository, new FakeEstoqueClient());
+        var casosUso = CriarCasosUso(repositorio, new EstoqueClientFake());
 
-        var result = await useCases.ListAsync(
-            new ListNotasQuery(NotaCursorCodec.Encode(50), 2),
+        var resultado = await casosUso.ListarAsync(
+            new ListarNotasQuery(NotaCursorCodec.Codificar(50), 2),
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal(50, repository.LastBeforeNumero);
-        Assert.Equal(3, repository.LastTake);
-        Assert.Equal([30L, 29L], result.Value!.Items.Select(item => item.Numero));
-        Assert.True(result.Value.HasMore);
-        Assert.Equal(29, NotaCursorCodec.Decode(result.Value.NextCursor).Value);
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal(50, repositorio.UltimoAntesDoNumero);
+        Assert.Equal(3, repositorio.UltimaQuantidade);
+        Assert.Equal([30L, 29L], resultado.Valor!.Itens.Select(item => item.Numero));
+        Assert.True(resultado.Valor.TemMais);
+        Assert.Equal(29, NotaCursorCodec.Decodificar(resultado.Valor.ProximoCursor).Valor);
     }
 
     [Theory]
     [InlineData("not-base64")]
     [InlineData("eHh4")]
-    public async Task List_RejectsMalformedCursor(string cursor)
+    public async Task Listar_RejeitaCursorMalformado(string cursor)
     {
-        var repository = new FakeNotaRepository();
-        var useCases = CreateUseCases(repository, new FakeEstoqueClient());
+        var repositorio = new RepositorioNotaFake();
+        var casosUso = CriarCasosUso(repositorio, new EstoqueClientFake());
 
-        var result = await useCases.ListAsync(
-            new ListNotasQuery(cursor, 20),
+        var resultado = await casosUso.ListarAsync(
+            new ListarNotasQuery(cursor, 20),
             CancellationToken.None);
 
-        Assert.Equal(Errors.InvalidCursor, result.Error);
-        Assert.Null(repository.LastTake);
+        Assert.Equal(ErrosDominio.CursorInvalido, resultado.Erro);
+        Assert.Null(repositorio.UltimaQuantidade);
     }
 
-    private static NotaUseCases CreateUseCases(
-        FakeNotaRepository repository,
-        FakeEstoqueClient stock) =>
-        new(repository, stock, new FixedTimeProvider(Now));
+    private static NotaUseCases CriarCasosUso(
+        RepositorioNotaFake repositorio,
+        EstoqueClientFake estoque) =>
+        new(repositorio, estoque, new ProvedorTempoFixo(Agora));
 
-    private static NotaFiscal CreateInvoice(long number)
+    private static NotaFiscal CriarNota(long numero)
     {
         var id = Guid.NewGuid();
-        var item = ItemNota.Restore(
+        var item = ItemNota.Restaurar(
             Guid.NewGuid(),
             id,
             Guid.NewGuid(),
-            $"SKU-{number}",
+            $"SKU-{numero}",
             "Produto",
             1,
-            Now).Value!;
-        return NotaFiscal.Restore(
+            Agora).Valor!;
+        return NotaFiscal.Restaurar(
             id,
-            number,
+            numero,
             StatusNF.Aberta,
             [item],
-            Now,
-            Now,
-            null).Value!;
+            Agora,
+            Agora,
+            null).Valor!;
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    private sealed class ProvedorTempoFixo(DateTimeOffset agora) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public override DateTimeOffset GetUtcNow() => agora;
     }
 
-    private sealed class FakeEstoqueClient : IEstoqueClient
+    private sealed class EstoqueClientFake : IEstoqueClient
     {
-        public int ResolveCalls { get; private set; }
-        public IReadOnlyCollection<Guid>? LastResolvedIds { get; private set; }
-        public string? LastCorrelationId { get; private set; }
-        public string? LastAuthorization { get; private set; }
-        public Result<IReadOnlyList<ProdutoSnapshot>> ResolveResult { get; init; } =
-            Result<IReadOnlyList<ProdutoSnapshot>>.Success([]);
+        public int ChamadasResolver { get; private set; }
+        public IReadOnlyCollection<Guid>? UltimosIdsResolvidos { get; private set; }
+        public string? UltimoCorrelationId { get; private set; }
+        public string? UltimaAutorizacao { get; private set; }
+        public Resultado<IReadOnlyList<ProdutoSnapshot>> ResultadoResolucao { get; init; } =
+            Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]);
 
-        public Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+        public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
             IReadOnlyCollection<Guid> produtoIds,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken)
         {
-            ResolveCalls++;
-            LastResolvedIds = produtoIds.ToArray();
-            LastCorrelationId = correlationId;
-            LastAuthorization = authorization;
-            return Task.FromResult(ResolveResult);
+            ChamadasResolver++;
+            UltimosIdsResolvidos = produtoIds.ToArray();
+            UltimoCorrelationId = correlationId;
+            UltimaAutorizacao = autorizacao;
+            return Task.FromResult(ResultadoResolucao);
         }
 
-        public Task<Result> BaixarAsync(
-            BaixaEstoqueRequest request,
+        public Task<Resultado> BaixarAsync(
+            BaixaEstoqueRequest requisicao,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken) =>
-            Task.FromResult(Result.Success());
+            Task.FromResult(Resultado.Sucesso());
     }
 
-    private sealed class FakeNotaRepository : INotaRepository
+    private sealed class RepositorioNotaFake : INotaRepository
     {
-        public IReadOnlyList<ItemNota>? LastItems { get; private set; }
-        public long? LastBeforeNumero { get; private set; }
-        public int? LastTake { get; private set; }
-        public int CreateCalls { get; private set; }
-        public int ReplaceCalls { get; private set; }
-        public Result<IReadOnlyList<NotaFiscal>> ListResult { get; init; } =
-            Result<IReadOnlyList<NotaFiscal>>.Success([]);
+        public IReadOnlyList<ItemNota>? UltimosItens { get; private set; }
+        public long? UltimoAntesDoNumero { get; private set; }
+        public int? UltimaQuantidade { get; private set; }
+        public int ChamadasCriar { get; private set; }
+        public int ChamadasSubstituir { get; private set; }
+        public Resultado<IReadOnlyList<NotaFiscal>> ResultadoListagem { get; init; } =
+            Resultado<IReadOnlyList<NotaFiscal>>.Sucesso([]);
 
-        public Task<Result<NotaFiscal>> CreateAsync(
+        public Task<Resultado<NotaFiscal>> CriarAsync(
             Guid id,
             IReadOnlyList<ItemNota> itens,
-            DateTimeOffset now,
+            DateTimeOffset agora,
             CancellationToken cancellationToken)
         {
-            CreateCalls++;
-            LastItems = itens;
-            return Task.FromResult(Restore(id, itens, now));
+            ChamadasCriar++;
+            UltimosItens = itens;
+            return Task.FromResult(Restaurar(id, itens, agora));
         }
 
-        public Task<Result<NotaFiscal>> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(Result<NotaFiscal>.Failure(Errors.InvoiceNotFound));
+        public Task<Resultado<NotaFiscal>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada));
 
-        public Task<Result<IReadOnlyList<NotaFiscal>>> ListAsync(
-            long? beforeNumero,
-            int take,
+        public Task<Resultado<IReadOnlyList<NotaFiscal>>> ListarAsync(
+            long? antesDoNumero,
+            int quantidade,
             CancellationToken cancellationToken)
         {
-            LastBeforeNumero = beforeNumero;
-            LastTake = take;
-            return Task.FromResult(ListResult);
+            UltimoAntesDoNumero = antesDoNumero;
+            UltimaQuantidade = quantidade;
+            return Task.FromResult(ResultadoListagem);
         }
 
-        public Task<Result<NotaFiscal>> ReplaceItemsAsync(
+        public Task<Resultado<NotaFiscal>> SubstituirItensAsync(
             Guid id,
             IReadOnlyList<ItemNota> itens,
-            DateTimeOffset now,
+            DateTimeOffset agora,
             CancellationToken cancellationToken)
         {
-            ReplaceCalls++;
-            LastItems = itens;
-            return Task.FromResult(Restore(id, itens, now));
+            ChamadasSubstituir++;
+            UltimosItens = itens;
+            return Task.FromResult(Restaurar(id, itens, agora));
         }
 
-        public Task<Result> DeleteAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(Result.Failure(Errors.InvoiceNotFound));
+        public Task<Resultado> ExcluirAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(Resultado.Falha(ErrosDominio.NotaNaoEncontrada));
 
-        private static Result<NotaFiscal> Restore(
+        private static Resultado<NotaFiscal> Restaurar(
             Guid id,
             IReadOnlyList<ItemNota> itens,
-            DateTimeOffset now) =>
-            NotaFiscal.Restore(id, 1, StatusNF.Aberta, itens, now, now, null);
+            DateTimeOffset agora) =>
+            NotaFiscal.Restaurar(id, 1, StatusNF.Aberta, itens, agora, agora, null);
     }
 }

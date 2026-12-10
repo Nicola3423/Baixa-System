@@ -6,52 +6,52 @@ namespace Faturamento.Application.UseCases;
 
 public static class NotaCursorCodec
 {
-    private const string Prefix = "v1:";
-    private const int MaxEncodedLength = 64;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private const string Prefixo = "v1:";
+    private const int TamanhoMaximoCodificado = 64;
+    private static readonly UTF8Encoding Utf8Estrito = new(false, true);
 
-    public static string Encode(long numero)
+    public static string Codificar(long numero)
     {
-        var value = Prefix + numero.ToString(CultureInfo.InvariantCulture);
-        return Convert.ToBase64String(Encoding.UTF8.GetBytes(value))
+        var valor = Prefixo + numero.ToString(CultureInfo.InvariantCulture);
+        return Convert.ToBase64String(Encoding.UTF8.GetBytes(valor))
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
     }
 
-    public static Result<long?> Decode(string? cursor)
+    public static Resultado<long?> Decodificar(string? cursor)
     {
         if (string.IsNullOrWhiteSpace(cursor))
         {
-            return Result<long?>.Success(null);
+            return Resultado<long?>.Sucesso(null);
         }
 
-        if (cursor.Length > MaxEncodedLength)
+        if (cursor.Length > TamanhoMaximoCodificado)
         {
-            return Result<long?>.Failure(Errors.InvalidCursor);
+            return Resultado<long?>.Falha(ErrosDominio.CursorInvalido);
         }
 
         try
         {
             var base64 = cursor.Replace('-', '+').Replace('_', '/');
             base64 = base64.PadRight(base64.Length + ((4 - (base64.Length % 4)) % 4), '=');
-            var decoded = StrictUtf8.GetString(Convert.FromBase64String(base64));
-            if (!decoded.StartsWith(Prefix, StringComparison.Ordinal) ||
+            var decodificado = Utf8Estrito.GetString(Convert.FromBase64String(base64));
+            if (!decodificado.StartsWith(Prefixo, StringComparison.Ordinal) ||
                 !long.TryParse(
-                    decoded.AsSpan(Prefix.Length),
+                    decodificado.AsSpan(Prefixo.Length),
                     NumberStyles.None,
                     CultureInfo.InvariantCulture,
                     out var numero) ||
                 numero <= 0)
             {
-                return Result<long?>.Failure(Errors.InvalidCursor);
+                return Resultado<long?>.Falha(ErrosDominio.CursorInvalido);
             }
 
-            return Result<long?>.Success(numero);
+            return Resultado<long?>.Sucesso(numero);
         }
-        catch (Exception exception) when (exception is FormatException or DecoderFallbackException)
+        catch (Exception excecao) when (excecao is FormatException or DecoderFallbackException)
         {
-            return Result<long?>.Failure(Errors.InvalidCursor);
+            return Resultado<long?>.Falha(ErrosDominio.CursorInvalido);
         }
     }
 }

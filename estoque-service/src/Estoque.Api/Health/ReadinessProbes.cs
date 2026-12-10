@@ -5,25 +5,25 @@ namespace Estoque.Api.Health;
 
 public interface IDatabaseReadinessProbe
 {
-    Task<bool> CheckAsync(CancellationToken cancellationToken);
+    Task<bool> VerificarAsync(CancellationToken cancellationToken);
 }
 
 public interface IRedisReadinessProbe
 {
-    Task<bool> CheckAsync(CancellationToken cancellationToken);
+    Task<bool> VerificarAsync(CancellationToken cancellationToken);
 }
 
 public sealed class DatabaseReadinessProbe : IDatabaseReadinessProbe
 {
-    private readonly DatabaseManager _database;
+    private readonly DatabaseManager _bancoDados;
 
-    public DatabaseReadinessProbe(DatabaseManager database)
+    public DatabaseReadinessProbe(DatabaseManager bancoDados)
     {
-        _database = database;
+        _bancoDados = bancoDados;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        _database.IsHealthyAsync(cancellationToken);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        _bancoDados.EstaSaudavelAsync(cancellationToken);
 }
 
 public sealed class RedisReadinessProbe : IRedisReadinessProbe
@@ -35,7 +35,6 @@ public sealed class RedisReadinessProbe : IRedisReadinessProbe
         _redis = redis;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        _redis.IsHealthyAsync(cancellationToken);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        _redis.EstaSaudavelAsync(cancellationToken);
 }
-

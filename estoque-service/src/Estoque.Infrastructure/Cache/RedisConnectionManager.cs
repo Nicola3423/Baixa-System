@@ -3,45 +3,45 @@ using StackExchange.Redis;
 namespace Estoque.Infrastructure.Cache;
 
 /// <summary>
-/// Lazily creates the Redis connection so an unavailable cache never prevents process startup.
+/// Cria a conexão Redis sob demanda para que um cache indisponível nunca impeça o startup do processo.
 /// </summary>
 public sealed class RedisConnectionManager : IAsyncDisposable
 {
-    private const int HealthCheckTimeoutSeconds = 3;
-    private readonly Lazy<Task<ConnectionMultiplexer>> _connection;
+    private const int TempoLimiteSaudeSegundos = 3;
+    private readonly Lazy<Task<ConnectionMultiplexer>> _conexao;
 
-    public RedisConnectionManager(string connectionString)
+    public RedisConnectionManager(string stringConexao)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stringConexao);
 
-        var options = ConfigurationOptions.Parse(connectionString);
-        options.AbortOnConnectFail = false;
-        options.ConnectRetry = 1;
-        options.ConnectTimeout = 3_000;
-        options.AsyncTimeout = 3_000;
-        options.ClientName = "estoque-service";
+        var opcoes = ConfigurationOptions.Parse(stringConexao);
+        opcoes.AbortOnConnectFail = false;
+        opcoes.ConnectRetry = 1;
+        opcoes.ConnectTimeout = 3_000;
+        opcoes.AsyncTimeout = 3_000;
+        opcoes.ClientName = "estoque-service";
 
-        _connection = new Lazy<Task<ConnectionMultiplexer>>(
-            () => ConnectionMultiplexer.ConnectAsync(options),
+        _conexao = new Lazy<Task<ConnectionMultiplexer>>(
+            () => ConnectionMultiplexer.ConnectAsync(opcoes),
             LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
-    public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> EstaSaudavelAsync(CancellationToken cancellationToken = default)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(HealthCheckTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteSaudeSegundos));
 
         try
         {
-            var connection = await _connection.Value.WaitAsync(timeout.Token).ConfigureAwait(false);
-            await connection.GetDatabase().PingAsync().WaitAsync(timeout.Token).ConfigureAwait(false);
+            var conexao = await _conexao.Value.WaitAsync(tempoLimite.Token).ConfigureAwait(false);
+            await conexao.GetDatabase().PingAsync().WaitAsync(tempoLimite.Token).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }
-        catch (Exception exception) when (exception is RedisException or TimeoutException)
+        catch (Exception excecao) when (excecao is RedisException or TimeoutException)
         {
             return false;
         }
@@ -49,21 +49,20 @@ public sealed class RedisConnectionManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (!_connection.IsValueCreated)
+        if (!_conexao.IsValueCreated)
         {
             return;
         }
 
         try
         {
-            var connection = await _connection.Value.ConfigureAwait(false);
-            await connection.CloseAsync().ConfigureAwait(false);
-            connection.Dispose();
+            var conexao = await _conexao.Value.ConfigureAwait(false);
+            await conexao.CloseAsync().ConfigureAwait(false);
+            conexao.Dispose();
         }
         catch (RedisException)
         {
-            // Shutdown must remain best effort when Redis is unavailable.
+            // O encerramento deve permanecer best-effort quando o Redis estiver indisponível.
         }
     }
 }
-

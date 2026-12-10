@@ -1,207 +1,206 @@
+using System.Diagnostics;
 using Estoque.Domain.Common;
 using Estoque.Domain.Entities;
-using Estoque.Domain.ValueObjects;
 using Estoque.Infrastructure.Persistence;
 using Estoque.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
-using System.Diagnostics;
 
 namespace Estoque.Infrastructure.IntegrationTests;
 
 public sealed class PostgresIntegrationTests
 {
-    public const string ConnectionStringVariable = "ESTOQUE_TEST_DATABASE_URL";
+    public const string VariavelStringConexao = "ESTOQUE_TEST_DATABASE_URL";
 
-    private static readonly DateTimeOffset Now =
+    private static readonly DateTimeOffset Agora =
         new(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(0, 1, 1, "produto.invalid_id")]
     [InlineData(1, 0, 1, "produto.invalid_version")]
     [InlineData(1, 1, 0, "produto.invalid_debit_quantity")]
-    public async Task DebitRejectsUnsafeArgumentsBeforeOpeningTheDatabase(
-        int idSelector,
-        long version,
-        int quantity,
-        string expectedErrorCode)
+    public async Task DebitoRejeitaArgumentosInsegurosAntesDeAbrirBanco(
+        int seletorId,
+        long versao,
+        int quantidade,
+        string codigoErroEsperado)
     {
-        await using var database = DatabaseManager.Create(
+        await using var banco = DatabaseManager.Criar(
             "Host=127.0.0.1;Port=1;Database=unreachable;Username=test;Password=test");
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        var id = idSelector == 0 ? Guid.Empty : Guid.NewGuid();
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        var id = seletorId == 0 ? Guid.Empty : Guid.NewGuid();
 
-        var result = await repository.UpdateSaldoAsync(id, version, quantity, CancellationToken.None);
+        var resultado = await repositorio.AtualizarSaldoAsync(id, versao, quantidade, CancellationToken.None);
 
-        Assert.Equal(expectedErrorCode, result.Error.Code);
+        Assert.Equal(codigoErroEsperado, resultado.Erro.Codigo);
     }
 
     [PostgresFact]
-    public async Task CrudHonorsSoftDeleteAndAllowsCodeReuse()
+    public async Task CrudRespeitaSoftDeleteEPermiteReusoDeCodigo()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        var product = CreateProduct("SKU-SOFT-DELETE", 10);
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        var produto = CriarProduto("SKU-SOFT-DELETE", 10);
 
-        var created = await repository.CreateAsync(product, CancellationToken.None);
-        var fetched = await repository.GetByIdAsync(product.Id, CancellationToken.None);
-        var listed = await repository.ListActiveAsync(null, 10, CancellationToken.None);
-        var deleted = await repository.SoftDeleteAsync(product.Id, 1, CancellationToken.None);
-        var fetchedAfterDelete = await repository.GetByIdAsync(product.Id, CancellationToken.None);
-        var reused = await repository.CreateAsync(
-            CreateProduct("SKU-SOFT-DELETE", 1),
+        var criado = await repositorio.CriarAsync(produto, CancellationToken.None);
+        var buscado = await repositorio.ObterPorIdAsync(produto.Id, CancellationToken.None);
+        var listado = await repositorio.ListarAtivosAsync(null, 10, CancellationToken.None);
+        var excluido = await repositorio.ExcluirLogicamenteAsync(produto.Id, 1, CancellationToken.None);
+        var buscadoAposExclusao = await repositorio.ObterPorIdAsync(produto.Id, CancellationToken.None);
+        var reutilizado = await repositorio.CriarAsync(
+            CriarProduto("SKU-SOFT-DELETE", 1),
             CancellationToken.None);
 
-        Assert.True(created.IsSuccess);
-        Assert.True(fetched.IsSuccess);
-        Assert.Single(listed.Value!);
-        Assert.True(deleted.IsSuccess);
-        Assert.Equal(Errors.ProductNotFound, fetchedAfterDelete.Error);
-        Assert.True(reused.IsSuccess);
+        Assert.True(criado.EhSucesso);
+        Assert.True(buscado.EhSucesso);
+        Assert.Single(listado.Valor!);
+        Assert.True(excluido.EhSucesso);
+        Assert.Equal(ErrosDominio.ProdutoNaoEncontrado, buscadoAposExclusao.Erro);
+        Assert.True(reutilizado.EhSucesso);
     }
 
     [PostgresFact]
-    public async Task BatchProductResolution_IsSetBasedOrderedAndExcludesSoftDeletedRows()
+    public async Task ResolucaoEmLote_EhSetBasedOrdenadaEExcluiLinhasRemovidas()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        var first = CreateProduct("SKU-RESOLVE-A", 4);
-        var second = CreateProduct("SKU-RESOLVE-B", 8);
-        var deleted = CreateProduct("SKU-RESOLVE-DELETED", 1);
-        Assert.True((await repository.CreateAsync(first, CancellationToken.None)).IsSuccess);
-        Assert.True((await repository.CreateAsync(second, CancellationToken.None)).IsSuccess);
-        Assert.True((await repository.CreateAsync(deleted, CancellationToken.None)).IsSuccess);
-        Assert.True((await repository.SoftDeleteAsync(
-            deleted.Id,
-            deleted.Version,
-            CancellationToken.None)).IsSuccess);
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        var primeiro = CriarProduto("SKU-RESOLVE-A", 4);
+        var segundo = CriarProduto("SKU-RESOLVE-B", 8);
+        var excluido = CriarProduto("SKU-RESOLVE-DELETED", 1);
+        Assert.True((await repositorio.CriarAsync(primeiro, CancellationToken.None)).EhSucesso);
+        Assert.True((await repositorio.CriarAsync(segundo, CancellationToken.None)).EhSucesso);
+        Assert.True((await repositorio.CriarAsync(excluido, CancellationToken.None)).EhSucesso);
+        Assert.True((await repositorio.ExcluirLogicamenteAsync(
+            excluido.Id,
+            excluido.Versao,
+            CancellationToken.None)).EhSucesso);
 
-        var ordered = await repository.ResolveActiveByIdsAsync(
-            [second.Id, first.Id],
+        var ordenado = await repositorio.ResolverAtivosPorIdsAsync(
+            [segundo.Id, primeiro.Id],
             CancellationToken.None);
-        var incomplete = await repository.ResolveActiveByIdsAsync(
-            [first.Id, deleted.Id],
+        var incompleto = await repositorio.ResolverAtivosPorIdsAsync(
+            [primeiro.Id, excluido.Id],
             CancellationToken.None);
 
-        Assert.True(ordered.IsSuccess);
-        Assert.Equal([second.Id, first.Id], ordered.Value!.Select(product => product.Id));
-        Assert.Equal(Errors.ProductLookupIncomplete, incomplete.Error);
+        Assert.True(ordenado.EhSucesso);
+        Assert.Equal([segundo.Id, primeiro.Id], ordenado.Valor!.Select(produto => produto.Id));
+        Assert.Equal(ErrosDominio.ConsultaProdutosIncompleta, incompleto.Erro);
     }
 
     [PostgresFact]
-    public async Task ConcurrentDebitsWithTheSameVersionAllowExactlyOneWinner()
+    public async Task DebitosConcorrentesComMesmaVersaoPermitemApenasUmVencedor()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var setupContext = CreateDbContext(database);
-        var setupRepository = new EfProdutoRepository(setupContext);
-        var product = CreateProduct("SKU-CONCURRENT", 10);
-        Assert.True((await setupRepository.CreateAsync(product, CancellationToken.None)).IsSuccess);
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var contextoPreparacao = CriarDbContext(banco);
+        var repositorioPreparacao = new EfProdutoRepository(contextoPreparacao);
+        var produto = CriarProduto("SKU-CONCURRENT", 10);
+        Assert.True((await repositorioPreparacao.CriarAsync(produto, CancellationToken.None)).EhSucesso);
 
-        await using var firstContext = CreateDbContext(database);
-        await using var secondContext = CreateDbContext(database);
-        var firstRepository = new EfProdutoRepository(firstContext);
-        var secondRepository = new EfProdutoRepository(secondContext);
-        var first = firstRepository.UpdateSaldoAsync(product.Id, 1, 3, CancellationToken.None);
-        var second = secondRepository.UpdateSaldoAsync(product.Id, 1, 3, CancellationToken.None);
-        var results = await Task.WhenAll(first, second);
-        await using var readContext = CreateDbContext(database);
-        var current = await new EfProdutoRepository(readContext)
-            .GetByIdAsync(product.Id, CancellationToken.None);
+        await using var primeiroContexto = CriarDbContext(banco);
+        await using var segundoContexto = CriarDbContext(banco);
+        var primeiroRepositorio = new EfProdutoRepository(primeiroContexto);
+        var segundoRepositorio = new EfProdutoRepository(segundoContexto);
+        var primeiro = primeiroRepositorio.AtualizarSaldoAsync(produto.Id, 1, 3, CancellationToken.None);
+        var segundo = segundoRepositorio.AtualizarSaldoAsync(produto.Id, 1, 3, CancellationToken.None);
+        var resultados = await Task.WhenAll(primeiro, segundo);
+        await using var contextoLeitura = CriarDbContext(banco);
+        var atual = await new EfProdutoRepository(contextoLeitura)
+            .ObterPorIdAsync(produto.Id, CancellationToken.None);
 
-        Assert.Single(results, result => result.IsSuccess);
-        var failed = Assert.Single(results, result => result.IsFailure);
-        Assert.Equal(Errors.VersionConflict, failed.Error);
-        Assert.True(current.IsSuccess);
-        Assert.Equal(7, current.Value!.Saldo);
-        Assert.Equal(2, current.Value.Version);
+        Assert.Single(resultados, resultado => resultado.EhSucesso);
+        var falha = Assert.Single(resultados, resultado => resultado.EhFalha);
+        Assert.Equal(ErrosDominio.ConflitoVersao, falha.Erro);
+        Assert.True(atual.EhSucesso);
+        Assert.Equal(7, atual.Valor!.Saldo);
+        Assert.Equal(2, atual.Valor.Versao);
     }
 
     [PostgresFact]
-    public async Task DebitRejectsInsufficientStockWithoutChangingTheRow()
+    public async Task DebitoRejeitaSaldoInsuficienteSemAlterarLinha()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        var product = CreateProduct("SKU-INSUFFICIENT", 2);
-        Assert.True((await repository.CreateAsync(product, CancellationToken.None)).IsSuccess);
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        var produto = CriarProduto("SKU-INSUFFICIENT", 2);
+        Assert.True((await repositorio.CriarAsync(produto, CancellationToken.None)).EhSucesso);
 
-        var debit = await repository.UpdateSaldoAsync(product.Id, 1, 3, CancellationToken.None);
-        var current = await repository.GetByIdAsync(product.Id, CancellationToken.None);
+        var debito = await repositorio.AtualizarSaldoAsync(produto.Id, 1, 3, CancellationToken.None);
+        var atual = await repositorio.ObterPorIdAsync(produto.Id, CancellationToken.None);
 
-        Assert.Equal(Errors.InsufficientStock, debit.Error);
-        Assert.Equal(2, current.Value!.Saldo);
-        Assert.Equal(1, current.Value.Version);
+        Assert.Equal(ErrosDominio.SaldoInsuficiente, debito.Erro);
+        Assert.Equal(2, atual.Valor!.Saldo);
+        Assert.Equal(1, atual.Valor.Versao);
     }
 
     [PostgresFact]
-    public async Task KeysetPaginationUsesCodeOrderingWithoutDuplicates()
+    public async Task PaginacaoKeysetUsaOrdenacaoPorCodigoSemDuplicatas()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        foreach (var code in new[] { "C", "A", "B" })
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        foreach (var codigo in new[] { "C", "A", "B" })
         {
-            Assert.True((await repository.CreateAsync(
-                CreateProduct(code, 1),
-                CancellationToken.None)).IsSuccess);
+            Assert.True((await repositorio.CriarAsync(
+                CriarProduto(codigo, 1),
+                CancellationToken.None)).EhSucesso);
         }
 
-        var firstPage = await repository.ListActiveAsync(null, 2, CancellationToken.None);
-        var after = firstPage.Value![^1].Codigo;
-        var secondPage = await repository.ListActiveAsync(after, 2, CancellationToken.None);
+        var primeiraPagina = await repositorio.ListarAtivosAsync(null, 2, CancellationToken.None);
+        var apos = primeiraPagina.Valor![^1].Codigo;
+        var segundaPagina = await repositorio.ListarAtivosAsync(apos, 2, CancellationToken.None);
 
-        Assert.Equal(new[] { "A", "B" }, firstPage.Value.Select(item => item.Codigo.Value));
-        Assert.Equal(new[] { "C" }, secondPage.Value!.Select(item => item.Codigo.Value));
+        Assert.Equal(new[] { "A", "B" }, primeiraPagina.Valor.Select(item => item.Codigo.Valor));
+        Assert.Equal(new[] { "C" }, segundaPagina.Valor!.Select(item => item.Codigo.Valor));
     }
 
     [PostgresFact]
-    public async Task PoolAllowsOnlyFiveCheckedOutConnections()
+    public async Task PoolPermiteApenasCincoConexoesAbertas()
     {
-        await using var database = CreateDatabase();
-        var connections = new List<NpgsqlConnection>();
+        await using var banco = CriarBanco();
+        var conexoes = new List<NpgsqlConnection>();
 
         try
         {
-            for (var index = 0; index < DatabaseManager.MaximumPoolSize; index++)
+            for (var indice = 0; indice < DatabaseManager.TamanhoMaximoPool; indice++)
             {
-                connections.Add(await database.OpenConnectionAsync(CancellationToken.None));
+                conexoes.Add(await banco.AbrirConexaoAsync(CancellationToken.None));
             }
 
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            using var tempoLimite = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-                await database.OpenConnectionAsync(timeout.Token));
+                await banco.AbrirConexaoAsync(tempoLimite.Token));
         }
         finally
         {
-            foreach (var connection in connections)
+            foreach (var conexao in conexoes)
             {
-                await connection.DisposeAsync();
+                await conexao.DisposeAsync();
             }
         }
     }
 
     [PostgresFact]
-    public async Task ActiveListProjectionCanUseTheCoveringIndex()
+    public async Task ProjecaoDeListagemAtivaPodeUsarCoveringIndex()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var connection = await database.OpenConnectionAsync(CancellationToken.None);
-        await using var transaction = await connection.BeginTransactionAsync();
-        await using (var settings = new NpgsqlCommand(
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var conexao = await banco.AbrirConexaoAsync(CancellationToken.None);
+        await using var transacao = await conexao.BeginTransactionAsync();
+        await using (var configuracao = new NpgsqlCommand(
                          "SET LOCAL enable_seqscan = off;",
-                         connection,
-                         transaction))
+                         conexao,
+                         transacao))
         {
-            await settings.ExecuteNonQueryAsync();
+            await configuracao.ExecuteNonQueryAsync();
         }
 
         const string sql = """
@@ -213,275 +212,275 @@ public sealed class PostgresIntegrationTests
             ORDER BY codigo ASC
             LIMIT 20;
             """;
-        await using var explain = new NpgsqlCommand(sql, connection, transaction);
-        await using var reader = await explain.ExecuteReaderAsync();
-        var plan = new List<string>();
-        while (await reader.ReadAsync())
+        await using var explicar = new NpgsqlCommand(sql, conexao, transacao);
+        await using var leitor = await explicar.ExecuteReaderAsync();
+        var plano = new List<string>();
+        while (await leitor.ReadAsync())
         {
-            plan.Add(reader.GetString(0));
+            plano.Add(leitor.GetString(0));
         }
 
-        Assert.Contains(plan, line => line.Contains(
+        Assert.Contains(plano, linha => linha.Contains(
             "Index Only Scan using ux_produtos_codigo_ativos_covering",
             StringComparison.Ordinal));
     }
 
     [PostgresFact]
-    public async Task LockedMutationReturnsTimeoutWithinTheRepositoryDeadline()
+    public async Task MutacaoBloqueadaRetornaTimeoutDentroDoPrazoDoRepositorio()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var repository = new EfProdutoRepository(dbContext);
-        var product = CreateProduct("SKU-LOCKED", 10);
-        Assert.True((await repository.CreateAsync(product, CancellationToken.None)).IsSuccess);
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var repositorio = new EfProdutoRepository(dbContext);
+        var produto = CriarProduto("SKU-LOCKED", 10);
+        Assert.True((await repositorio.CriarAsync(produto, CancellationToken.None)).EhSucesso);
 
-        await using var blocker = await database.OpenConnectionAsync(CancellationToken.None);
-        await using var transaction = await blocker.BeginTransactionAsync();
-        await using (var lockCommand = new NpgsqlCommand(
+        await using var bloqueador = await banco.AbrirConexaoAsync(CancellationToken.None);
+        await using var transacao = await bloqueador.BeginTransactionAsync();
+        await using (var comandoBloqueio = new NpgsqlCommand(
                          "SELECT id FROM produtos WHERE id = $1 FOR UPDATE;",
-                         blocker,
-                         transaction))
+                         bloqueador,
+                         transacao))
         {
-            lockCommand.Parameters.Add(new NpgsqlParameter
+            comandoBloqueio.Parameters.Add(new NpgsqlParameter
             {
                 NpgsqlDbType = NpgsqlDbType.Uuid,
-                Value = product.Id,
+                Value = produto.Id,
             });
-            await lockCommand.ExecuteScalarAsync();
+            await comandoBloqueio.ExecuteScalarAsync();
         }
 
-        var stopwatch = Stopwatch.StartNew();
-        var result = await repository.UpdateSaldoAsync(product.Id, 1, 1, CancellationToken.None);
-        stopwatch.Stop();
+        var cronometro = Stopwatch.StartNew();
+        var resultado = await repositorio.AtualizarSaldoAsync(produto.Id, 1, 1, CancellationToken.None);
+        cronometro.Stop();
 
-        Assert.Equal(Errors.DatabaseTimeout, result.Error);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(6));
+        Assert.Equal(ErrosDominio.TempoLimiteBanco, resultado.Erro);
+        Assert.True(cronometro.Elapsed < TimeSpan.FromSeconds(6));
     }
 
     [PostgresFact]
-    public async Task MigrationConfiguredRoleTimeoutsAreActive()
+    public async Task TimeoutsDeRoleConfiguradosPorMigrationEstaoAtivos()
     {
-        await using var database = CreateDatabase();
-        await using var connection = await database.OpenConnectionAsync(CancellationToken.None);
-        await using var statementCommand = new NpgsqlCommand("SHOW statement_timeout;", connection);
-        await using var lockCommand = new NpgsqlCommand("SHOW lock_timeout;", connection);
+        await using var banco = CriarBanco();
+        await using var conexao = await banco.AbrirConexaoAsync(CancellationToken.None);
+        await using var comandoStatement = new NpgsqlCommand("SHOW statement_timeout;", conexao);
+        await using var comandoLock = new NpgsqlCommand("SHOW lock_timeout;", conexao);
 
-        var statementTimeout = (string?)await statementCommand.ExecuteScalarAsync();
-        var lockTimeout = (string?)await lockCommand.ExecuteScalarAsync();
+        var statementTimeout = (string?)await comandoStatement.ExecuteScalarAsync();
+        var lockTimeout = (string?)await comandoLock.ExecuteScalarAsync();
 
         Assert.Equal("10s", statementTimeout);
         Assert.Equal("3s", lockTimeout);
     }
 
     [PostgresFact]
-    public async Task BatchDebit_IsAtomicAndReplaysWithoutDebitingAgain()
+    public async Task BaixaEmLote_EhAtomicaEReexecutaSemDebitarNovamente()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var products = new EfProdutoRepository(dbContext);
-        var batches = new EfEstoqueBaixaRepository(dbContext);
-        var first = CreateProduct("SKU-BATCH-FIRST", 10);
-        var second = CreateProduct("SKU-BATCH-SECOND", 8);
-        Assert.True((await products.CreateAsync(first, CancellationToken.None)).IsSuccess);
-        Assert.True((await products.CreateAsync(second, CancellationToken.None)).IsSuccess);
-        var operationId = Guid.NewGuid();
-        var items = new[]
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var produtos = new EfProdutoRepository(dbContext);
+        var baixas = new EfEstoqueBaixaRepository(dbContext);
+        var primeiro = CriarProduto("SKU-BATCH-FIRST", 10);
+        var segundo = CriarProduto("SKU-BATCH-SECOND", 8);
+        Assert.True((await produtos.CriarAsync(primeiro, CancellationToken.None)).EhSucesso);
+        Assert.True((await produtos.CriarAsync(segundo, CancellationToken.None)).EhSucesso);
+        var operacaoId = Guid.NewGuid();
+        var itens = new[]
         {
-            new BaixaEstoqueItem(first.Id, 3),
-            new BaixaEstoqueItem(second.Id, 2),
+            new BaixaEstoqueItem(primeiro.Id, 3),
+            new BaixaEstoqueItem(segundo.Id, 2),
         };
 
-        var applied = await batches.DebitBatchAsync(
-            operationId,
-            $"nf-impressao:{operationId:D}",
+        var aplicada = await baixas.BaixarEmLoteAsync(
+            operacaoId,
+            $"nf-impressao:{operacaoId:D}",
             new string('a', 64),
-            items,
+            itens,
             CancellationToken.None);
-        var replayed = await batches.DebitBatchAsync(
-            operationId,
-            $"nf-impressao:{operationId:D}",
+        var reexecutada = await baixas.BaixarEmLoteAsync(
+            operacaoId,
+            $"nf-impressao:{operacaoId:D}",
             new string('a', 64),
-            items,
+            itens,
             CancellationToken.None);
-        var currentFirst = await products.GetByIdAsync(first.Id, CancellationToken.None);
-        var currentSecond = await products.GetByIdAsync(second.Id, CancellationToken.None);
+        var primeiroAtual = await produtos.ObterPorIdAsync(primeiro.Id, CancellationToken.None);
+        var segundoAtual = await produtos.ObterPorIdAsync(segundo.Id, CancellationToken.None);
 
-        Assert.True(applied.IsSuccess);
-        Assert.False(applied.Value!.Replayed);
-        Assert.True(replayed.IsSuccess);
-        Assert.True(replayed.Value!.Replayed);
-        Assert.Equal(7, currentFirst.Value!.Saldo);
-        Assert.Equal(6, currentSecond.Value!.Saldo);
-        Assert.Equal(2, currentFirst.Value.Version);
-        Assert.Equal(2, currentSecond.Value.Version);
+        Assert.True(aplicada.EhSucesso);
+        Assert.False(aplicada.Valor!.Reexecutado);
+        Assert.True(reexecutada.EhSucesso);
+        Assert.True(reexecutada.Valor!.Reexecutado);
+        Assert.Equal(7, primeiroAtual.Valor!.Saldo);
+        Assert.Equal(6, segundoAtual.Valor!.Saldo);
+        Assert.Equal(2, primeiroAtual.Valor.Versao);
+        Assert.Equal(2, segundoAtual.Valor.Versao);
     }
 
     [PostgresFact]
-    public async Task BatchDebit_InsufficientStockRollsBackEveryProductAndIdempotencyRow()
+    public async Task BaixaEmLote_SaldoInsuficienteReverteTodosOsProdutosEChaveIdempotencia()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var products = new EfProdutoRepository(dbContext);
-        var batches = new EfEstoqueBaixaRepository(dbContext);
-        var enough = CreateProduct("SKU-BATCH-ENOUGH", 10);
-        var insufficient = CreateProduct("SKU-BATCH-INSUFFICIENT", 1);
-        Assert.True((await products.CreateAsync(enough, CancellationToken.None)).IsSuccess);
-        Assert.True((await products.CreateAsync(insufficient, CancellationToken.None)).IsSuccess);
-        var operationId = Guid.NewGuid();
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var produtos = new EfProdutoRepository(dbContext);
+        var baixas = new EfEstoqueBaixaRepository(dbContext);
+        var suficiente = CriarProduto("SKU-BATCH-ENOUGH", 10);
+        var insuficiente = CriarProduto("SKU-BATCH-INSUFFICIENT", 1);
+        Assert.True((await produtos.CriarAsync(suficiente, CancellationToken.None)).EhSucesso);
+        Assert.True((await produtos.CriarAsync(insuficiente, CancellationToken.None)).EhSucesso);
+        var operacaoId = Guid.NewGuid();
 
-        var failed = await batches.DebitBatchAsync(
-            operationId,
-            $"nf-impressao:{operationId:D}",
+        var falha = await baixas.BaixarEmLoteAsync(
+            operacaoId,
+            $"nf-impressao:{operacaoId:D}",
             new string('b', 64),
             [
-                new BaixaEstoqueItem(enough.Id, 4),
-                new BaixaEstoqueItem(insufficient.Id, 2),
+                new BaixaEstoqueItem(suficiente.Id, 4),
+                new BaixaEstoqueItem(insuficiente.Id, 2),
             ],
             CancellationToken.None);
-        var currentEnough = await products.GetByIdAsync(enough.Id, CancellationToken.None);
-        var currentInsufficient = await products.GetByIdAsync(insufficient.Id, CancellationToken.None);
+        var atualSuficiente = await produtos.ObterPorIdAsync(suficiente.Id, CancellationToken.None);
+        var atualInsuficiente = await produtos.ObterPorIdAsync(insuficiente.Id, CancellationToken.None);
 
-        Assert.Equal(Errors.InsufficientStock, failed.Error);
-        Assert.Equal(10, currentEnough.Value!.Saldo);
-        Assert.Equal(1, currentInsufficient.Value!.Saldo);
-        Assert.Equal(1, currentEnough.Value.Version);
-        Assert.Equal(1, currentInsufficient.Value.Version);
+        Assert.Equal(ErrosDominio.SaldoInsuficiente, falha.Erro);
+        Assert.Equal(10, atualSuficiente.Valor!.Saldo);
+        Assert.Equal(1, atualInsuficiente.Valor!.Saldo);
+        Assert.Equal(1, atualSuficiente.Valor.Versao);
+        Assert.Equal(1, atualInsuficiente.Valor.Versao);
 
-        await using var connection = await database.OpenConnectionAsync(CancellationToken.None);
-        await using var command = new NpgsqlCommand(
+        await using var conexao = await banco.AbrirConexaoAsync(CancellationToken.None);
+        await using var comando = new NpgsqlCommand(
             "SELECT count(*) FROM idempotency_keys WHERE resource_id = $1;",
-            connection);
-        command.Parameters.Add(new NpgsqlParameter
+            conexao);
+        comando.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Uuid,
-            Value = operationId,
+            Value = operacaoId,
         });
-        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+        Assert.Equal(0L, (long)(await comando.ExecuteScalarAsync())!);
     }
 
     [PostgresFact]
-    public async Task BatchDebit_RejectsKeyOrOperationReuseWithDifferentRequest()
+    public async Task BaixaEmLote_RejeitaReusoDeChaveOuOperacaoComRequisicaoDiferente()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var dbContext = CreateDbContext(database);
-        var products = new EfProdutoRepository(dbContext);
-        var batches = new EfEstoqueBaixaRepository(dbContext);
-        var product = CreateProduct("SKU-BATCH-CONFLICT", 10);
-        Assert.True((await products.CreateAsync(product, CancellationToken.None)).IsSuccess);
-        var operationId = Guid.NewGuid();
-        const string key = "shared-idempotency-key";
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var dbContext = CriarDbContext(banco);
+        var produtos = new EfProdutoRepository(dbContext);
+        var baixas = new EfEstoqueBaixaRepository(dbContext);
+        var produto = CriarProduto("SKU-BATCH-CONFLICT", 10);
+        Assert.True((await produtos.CriarAsync(produto, CancellationToken.None)).EhSucesso);
+        var operacaoId = Guid.NewGuid();
+        const string chave = "shared-idempotency-key";
 
-        var original = await batches.DebitBatchAsync(
-            operationId,
-            key,
+        var original = await baixas.BaixarEmLoteAsync(
+            operacaoId,
+            chave,
             new string('c', 64),
-            [new BaixaEstoqueItem(product.Id, 1)],
+            [new BaixaEstoqueItem(produto.Id, 1)],
             CancellationToken.None);
-        var sameKeyDifferentPayload = await batches.DebitBatchAsync(
-            operationId,
-            key,
+        var mesmaChavePayloadDiferente = await baixas.BaixarEmLoteAsync(
+            operacaoId,
+            chave,
             new string('d', 64),
-            [new BaixaEstoqueItem(product.Id, 2)],
+            [new BaixaEstoqueItem(produto.Id, 2)],
             CancellationToken.None);
-        var sameOperationDifferentKey = await batches.DebitBatchAsync(
-            operationId,
+        var mesmaOperacaoChaveDiferente = await baixas.BaixarEmLoteAsync(
+            operacaoId,
             "another-key",
             new string('c', 64),
-            [new BaixaEstoqueItem(product.Id, 1)],
+            [new BaixaEstoqueItem(produto.Id, 1)],
             CancellationToken.None);
-        var current = await products.GetByIdAsync(product.Id, CancellationToken.None);
+        var atual = await produtos.ObterPorIdAsync(produto.Id, CancellationToken.None);
 
-        Assert.True(original.IsSuccess);
-        Assert.Equal(Errors.IdempotencyConflict, sameKeyDifferentPayload.Error);
-        Assert.Equal(Errors.IdempotencyConflict, sameOperationDifferentKey.Error);
-        Assert.Equal(9, current.Value!.Saldo);
-        Assert.Equal(2, current.Value.Version);
+        Assert.True(original.EhSucesso);
+        Assert.Equal(ErrosDominio.ConflitoIdempotencia, mesmaChavePayloadDiferente.Erro);
+        Assert.Equal(ErrosDominio.ConflitoIdempotencia, mesmaOperacaoChaveDiferente.Erro);
+        Assert.Equal(9, atual.Valor!.Saldo);
+        Assert.Equal(2, atual.Valor.Versao);
     }
 
     [PostgresFact]
-    public async Task ConcurrentBatchRetriesProduceOneDebitAndOneReplay()
+    public async Task RetentativasConcorrentesEmLoteProduzemUmaBaixaEUmReplay()
     {
-        await using var database = CreateDatabase();
-        await ResetProductsAsync(database);
-        await using var productContext = CreateDbContext(database);
-        var products = new EfProdutoRepository(productContext);
-        var product = CreateProduct("SKU-BATCH-CONCURRENT", 10);
-        Assert.True((await products.CreateAsync(product, CancellationToken.None)).IsSuccess);
-        var operationId = Guid.NewGuid();
-        var key = $"nf-impressao:{operationId:D}";
-        var items = new[] { new BaixaEstoqueItem(product.Id, 3) };
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+        await using var contextoProduto = CriarDbContext(banco);
+        var produtos = new EfProdutoRepository(contextoProduto);
+        var produto = CriarProduto("SKU-BATCH-CONCURRENT", 10);
+        Assert.True((await produtos.CriarAsync(produto, CancellationToken.None)).EhSucesso);
+        var operacaoId = Guid.NewGuid();
+        var chave = $"nf-impressao:{operacaoId:D}";
+        var itens = new[] { new BaixaEstoqueItem(produto.Id, 3) };
 
-        await using var firstContext = CreateDbContext(database);
-        await using var secondContext = CreateDbContext(database);
-        var firstBatch = new EfEstoqueBaixaRepository(firstContext);
-        var secondBatch = new EfEstoqueBaixaRepository(secondContext);
-        var first = firstBatch.DebitBatchAsync(
-            operationId,
-            key,
+        await using var primeiroContexto = CriarDbContext(banco);
+        await using var segundoContexto = CriarDbContext(banco);
+        var primeiraBaixa = new EfEstoqueBaixaRepository(primeiroContexto);
+        var segundaBaixa = new EfEstoqueBaixaRepository(segundoContexto);
+        var primeira = primeiraBaixa.BaixarEmLoteAsync(
+            operacaoId,
+            chave,
             new string('e', 64),
-            items,
+            itens,
             CancellationToken.None);
-        var second = secondBatch.DebitBatchAsync(
-            operationId,
-            key,
+        var segunda = segundaBaixa.BaixarEmLoteAsync(
+            operacaoId,
+            chave,
             new string('e', 64),
-            items,
+            itens,
             CancellationToken.None);
-        var results = await Task.WhenAll(first, second);
-        var current = await products.GetByIdAsync(product.Id, CancellationToken.None);
+        var resultados = await Task.WhenAll(primeira, segunda);
+        var atual = await produtos.ObterPorIdAsync(produto.Id, CancellationToken.None);
 
-        Assert.All(results, result => Assert.True(result.IsSuccess));
-        Assert.Single(results, result => !result.Value!.Replayed);
-        Assert.Single(results, result => result.Value!.Replayed);
-        Assert.Equal(7, current.Value!.Saldo);
-        Assert.Equal(2, current.Value.Version);
+        Assert.All(resultados, resultado => Assert.True(resultado.EhSucesso));
+        Assert.Single(resultados, resultado => !resultado.Valor!.Reexecutado);
+        Assert.Single(resultados, resultado => resultado.Valor!.Reexecutado);
+        Assert.Equal(7, atual.Valor!.Saldo);
+        Assert.Equal(2, atual.Valor.Versao);
     }
 
-    private static DatabaseManager CreateDatabase()
+    private static DatabaseManager CriarBanco()
     {
-        var connectionString = Environment.GetEnvironmentVariable(ConnectionStringVariable)!;
-        var settings = new NpgsqlConnectionStringBuilder(connectionString);
-        if (string.IsNullOrWhiteSpace(settings.Database) ||
-            !settings.Database.Contains("test", StringComparison.OrdinalIgnoreCase))
+        var stringConexao = Environment.GetEnvironmentVariable(VariavelStringConexao)!;
+        var configuracao = new NpgsqlConnectionStringBuilder(stringConexao);
+        if (string.IsNullOrWhiteSpace(configuracao.Database) ||
+            !configuracao.Database.Contains("test", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"{ConnectionStringVariable} deve apontar para um banco dedicado cujo nome contenha 'test'.");
+                $"{VariavelStringConexao} deve apontar para um banco dedicado cujo nome contenha 'test'.");
         }
 
-        return DatabaseManager.Create(settings.ConnectionString);
+        return DatabaseManager.Criar(configuracao.ConnectionString);
     }
 
-    private static EstoqueDbContext CreateDbContext(DatabaseManager database)
+    private static EstoqueDbContext CriarDbContext(DatabaseManager banco)
     {
-        var options = new DbContextOptionsBuilder<EstoqueDbContext>()
+        var opcoes = new DbContextOptionsBuilder<EstoqueDbContext>()
             .UseNpgsql(
-                database.DataSource,
+                banco.FonteDados,
                 postgres => postgres.CommandTimeout(5))
             .Options;
-        return new EstoqueDbContext(options);
+        return new EstoqueDbContext(opcoes);
     }
 
-    private static async Task ResetProductsAsync(DatabaseManager database)
+    private static async Task LimparProdutosAsync(DatabaseManager banco)
     {
-        await using var connection = await database.OpenConnectionAsync(CancellationToken.None);
-        await using var command = new NpgsqlCommand(
+        await using var conexao = await banco.AbrirConexaoAsync(CancellationToken.None);
+        await using var comando = new NpgsqlCommand(
             "TRUNCATE TABLE idempotency_keys, produtos;",
-            connection)
+            conexao)
         {
             CommandTimeout = 5,
         };
-        await command.ExecuteNonQueryAsync();
+        await comando.ExecuteNonQueryAsync();
     }
 
-    private static Produto CreateProduct(string code, int stock) =>
-        Produto.Create(code, $"Produto {code}", stock, new FixedTimeProvider(Now)).Value!;
+    private static Produto CriarProduto(string codigo, int saldo) =>
+        Produto.Criar(codigo, $"Produto {codigo}", saldo, new ProvedorTempoFixo(Agora)).Valor!;
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    private sealed class ProvedorTempoFixo(DateTimeOffset agora) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public override DateTimeOffset GetUtcNow() => agora;
     }
 }

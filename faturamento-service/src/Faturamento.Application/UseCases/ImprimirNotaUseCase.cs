@@ -9,203 +9,203 @@ namespace Faturamento.Application.UseCases;
 
 public interface IImprimirNotaUseCase
 {
-    Task<Result<ImprimirNotaResult>> ExecuteAsync(
+    Task<Resultado<ImprimirNotaResultado>> ExecutarAsync(
         Guid notaId,
-        string? idempotencyKey,
+        string? chaveIdempotencia,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken);
 }
 
 public sealed class ImprimirNotaUseCase : IImprimirNotaUseCase
 {
-    public const string IdempotencyScope = "notas-fiscais.imprimir";
-    public const int IdempotencyKeyMaxLength = 255;
+    public const string EscopoIdempotencia = "notas-fiscais.imprimir";
+    public const int TamanhoMaximoChaveIdempotencia = 255;
 
-    private readonly IImpressaoRepository _repository;
+    private readonly IImpressaoRepository _repositorio;
     private readonly IEstoqueClient _estoqueClient;
 
     public ImprimirNotaUseCase(
-        IImpressaoRepository repository,
+        IImpressaoRepository repositorio,
         IEstoqueClient estoqueClient)
     {
-        _repository = repository;
+        _repositorio = repositorio;
         _estoqueClient = estoqueClient;
     }
 
-    public async Task<Result<ImprimirNotaResult>> ExecuteAsync(
+    public async Task<Resultado<ImprimirNotaResultado>> ExecutarAsync(
         Guid notaId,
-        string? idempotencyKey,
+        string? chaveIdempotencia,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
         if (notaId == Guid.Empty)
         {
-            return Result<ImprimirNotaResult>.Failure(Errors.InvalidInvoiceId);
+            return Resultado<ImprimirNotaResultado>.Falha(ErrosDominio.IdNotaInvalido);
         }
 
-        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        if (string.IsNullOrWhiteSpace(chaveIdempotencia))
         {
-            return Result<ImprimirNotaResult>.Failure(Errors.RequiredIdempotencyKey);
+            return Resultado<ImprimirNotaResultado>.Falha(ErrosDominio.ChaveIdempotenciaObrigatoria);
         }
 
-        var normalizedKey = idempotencyKey.Trim();
-        if (normalizedKey.Length > IdempotencyKeyMaxLength || normalizedKey.Any(char.IsControl))
+        var chaveNormalizada = chaveIdempotencia.Trim();
+        if (chaveNormalizada.Length > TamanhoMaximoChaveIdempotencia || chaveNormalizada.Any(char.IsControl))
         {
-            return Result<ImprimirNotaResult>.Failure(Errors.InvalidIdempotencyKey);
+            return Resultado<ImprimirNotaResultado>.Falha(ErrosDominio.ChaveIdempotenciaInvalida);
         }
 
-        var requestHash = ComputeRequestHash(notaId);
-        var claim = await _repository.TryClaimAsync(
+        var hashRequisicao = CalcularHashRequisicao(notaId);
+        var reserva = await _repositorio.TentarReservarAsync(
             notaId,
-            IdempotencyScope,
-            normalizedKey,
-            requestHash,
+            EscopoIdempotencia,
+            chaveNormalizada,
+            hashRequisicao,
             cancellationToken).ConfigureAwait(false);
-        if (claim.IsFailure)
+        if (reserva.EhFalha)
         {
-            return Result<ImprimirNotaResult>.Failure(claim.Error);
+            return Resultado<ImprimirNotaResultado>.Falha(reserva.Erro);
         }
 
-        var nota = claim.Value!.NotaFiscal;
-        if (claim.Value.Replayed)
+        var nota = reserva.Valor!.NotaFiscal;
+        if (reserva.Valor.Reexecutado)
         {
-            return Result<ImprimirNotaResult>.Success(ToResult(nota, replayed: true));
+            return Resultado<ImprimirNotaResultado>.Sucesso(ParaResultado(nota, reexecutado: true));
         }
 
-        var printable = nota.ValidateForPrinting();
-        if (printable.IsFailure)
+        var imprimivel = nota.ValidarParaImpressao();
+        if (imprimivel.EhFalha)
         {
-            await ReleaseClaimAsync(
+            await LiberarReservaPorFalhaAsync(
                 notaId,
-                normalizedKey,
-                requestHash,
-                printable.Error).ConfigureAwait(false);
-            return Result<ImprimirNotaResult>.Failure(printable.Error);
+                chaveNormalizada,
+                hashRequisicao,
+                imprimivel.Erro).ConfigureAwait(false);
+            return Resultado<ImprimirNotaResultado>.Falha(imprimivel.Erro);
         }
 
-        var stockItems = AggregateItems(nota.Itens);
-        if (stockItems.IsFailure)
+        var itensEstoque = AgregarItens(nota.Itens);
+        if (itensEstoque.EhFalha)
         {
-            await ReleaseClaimAsync(
+            await LiberarReservaPorFalhaAsync(
                 notaId,
-                normalizedKey,
-                requestHash,
-                stockItems.Error).ConfigureAwait(false);
-            return Result<ImprimirNotaResult>.Failure(stockItems.Error);
+                chaveNormalizada,
+                hashRequisicao,
+                itensEstoque.Erro).ConfigureAwait(false);
+            return Resultado<ImprimirNotaResultado>.Falha(itensEstoque.Erro);
         }
 
-        var stockRequest = new BaixaEstoqueRequest(
+        var requisicaoEstoque = new BaixaEstoqueRequest(
             notaId,
-            CreateDownstreamIdempotencyKey(notaId),
-            stockItems.Value!);
-        var stockResult = await _estoqueClient.BaixarAsync(
-            stockRequest,
+            CriarChaveIdempotenciaDownstream(notaId),
+            itensEstoque.Valor!);
+        var resultadoEstoque = await _estoqueClient.BaixarAsync(
+            requisicaoEstoque,
             correlationId,
-            authorization,
+            autorizacao,
             cancellationToken).ConfigureAwait(false);
-        if (stockResult.IsFailure)
+        if (resultadoEstoque.EhFalha)
         {
-            if (IsConfirmedStockRejection(stockResult.Error))
+            if (EhRejeicaoConfirmadaEstoque(resultadoEstoque.Erro))
             {
-                await ReleaseClaimAsync(
+                await LiberarReservaPorFalhaAsync(
                     notaId,
-                    normalizedKey,
-                    requestHash,
-                    stockResult.Error).ConfigureAwait(false);
+                    chaveNormalizada,
+                    hashRequisicao,
+                    resultadoEstoque.Erro).ConfigureAwait(false);
             }
             else
             {
-                await MakeClaimRetryableAsync(
+                await LiberarReservaParaRetentativaAsync(
                     notaId,
-                    normalizedKey,
-                    requestHash).ConfigureAwait(false);
+                    chaveNormalizada,
+                    hashRequisicao).ConfigureAwait(false);
             }
 
-            return Result<ImprimirNotaResult>.Failure(stockResult.Error);
+            return Resultado<ImprimirNotaResultado>.Falha(resultadoEstoque.Erro);
         }
 
-        var completed = await _repository.CompleteAsync(
+        var concluida = await _repositorio.ConcluirAsync(
             notaId,
-            IdempotencyScope,
-            normalizedKey,
-            requestHash,
+            EscopoIdempotencia,
+            chaveNormalizada,
+            hashRequisicao,
             cancellationToken).ConfigureAwait(false);
-        return completed.IsSuccess
-            ? Result<ImprimirNotaResult>.Success(ToResult(completed.Value!, replayed: false))
-            : Result<ImprimirNotaResult>.Failure(completed.Error);
+        return concluida.EhSucesso
+            ? Resultado<ImprimirNotaResultado>.Sucesso(ParaResultado(concluida.Valor!, reexecutado: false))
+            : Resultado<ImprimirNotaResultado>.Falha(concluida.Erro);
     }
 
-    public static string CreateDownstreamIdempotencyKey(Guid notaId) =>
+    public static string CriarChaveIdempotenciaDownstream(Guid notaId) =>
         $"nf-impressao:{notaId:D}";
 
-    internal static string ComputeRequestHash(Guid notaId)
+    internal static string CalcularHashRequisicao(Guid notaId)
     {
-        var canonicalRequest = $"POST\n/notas/{notaId:D}/imprimir";
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRequest));
+        var requisicaoCanonica = $"POST\n/notas/{notaId:D}/imprimir";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(requisicaoCanonica));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    private async Task ReleaseClaimAsync(
+    private async Task LiberarReservaPorFalhaAsync(
         Guid notaId,
-        string idempotencyKey,
-        string requestHash,
-        Error reason)
+        string chaveIdempotencia,
+        string hashRequisicao,
+        Erro motivo)
     {
-        // Cleanup must not inherit an already-cancelled HTTP request. The repository
-        // still applies its own five-second wall-clock deadline.
-        await _repository.FailAsync(
+        // A limpeza não deve herdar o cancelamento de uma requisição HTTP já abortada.
+        // O repositório ainda aplica seu próprio limite de cinco segundos.
+        await _repositorio.RegistrarFalhaAsync(
             notaId,
-            IdempotencyScope,
-            idempotencyKey,
-            requestHash,
-            reason,
+            EscopoIdempotencia,
+            chaveIdempotencia,
+            hashRequisicao,
+            motivo,
             CancellationToken.None).ConfigureAwait(false);
     }
 
-    private async Task MakeClaimRetryableAsync(
+    private async Task LiberarReservaParaRetentativaAsync(
         Guid notaId,
-        string idempotencyKey,
-        string requestHash)
+        string chaveIdempotencia,
+        string hashRequisicao)
     {
-        // Timeout, cancellation and transport failures cannot prove whether the
-        // remote stock transaction committed. Keep PROCESSING so invoice edits
-        // remain blocked, but expire the lease for an immediate safe replay.
-        await _repository.MakeClaimRetryableAsync(
+        // Timeout, cancelamento e falhas de transporte não comprovam se a transação
+        // remota no estoque foi confirmada. Mantém PROCESSING para bloquear edições
+        // na nota, mas expira o lease para permitir replay seguro imediato.
+        await _repositorio.LiberarReservaParaRetentativaAsync(
             notaId,
-            IdempotencyScope,
-            idempotencyKey,
-            requestHash,
+            EscopoIdempotencia,
+            chaveIdempotencia,
+            hashRequisicao,
             CancellationToken.None).ConfigureAwait(false);
     }
 
-    private static bool IsConfirmedStockRejection(Error error) =>
-        error.Type is ErrorType.Validation or ErrorType.InsufficientStock;
+    private static bool EhRejeicaoConfirmadaEstoque(Erro erro) =>
+        erro.Tipo is TipoErro.Validacao or TipoErro.SaldoInsuficiente;
 
-    private static Result<IReadOnlyList<BaixaEstoqueItem>> AggregateItems(
-        IReadOnlyList<ItemNota> items)
+    private static Resultado<IReadOnlyList<BaixaEstoqueItem>> AgregarItens(
+        IReadOnlyList<ItemNota> itens)
     {
-        var aggregated = new List<BaixaEstoqueItem>();
-        foreach (var group in items.GroupBy(item => item.ProdutoId))
+        var agregados = new List<BaixaEstoqueItem>();
+        foreach (var grupo in itens.GroupBy(item => item.ProdutoId))
         {
-            var quantity = group.Sum(item => (long)item.Quantidade);
-            if (quantity is <= 0 or > int.MaxValue)
+            var quantidade = grupo.Sum(item => (long)item.Quantidade);
+            if (quantidade is <= 0 or > int.MaxValue)
             {
-                return Result<IReadOnlyList<BaixaEstoqueItem>>.Failure(
-                    Errors.InvalidItemQuantity);
+                return Resultado<IReadOnlyList<BaixaEstoqueItem>>.Falha(
+                    ErrosDominio.QuantidadeItemInvalida);
             }
 
-            aggregated.Add(new BaixaEstoqueItem(group.Key, (int)quantity));
+            agregados.Add(new BaixaEstoqueItem(grupo.Key, (int)quantidade));
         }
 
-        return Result<IReadOnlyList<BaixaEstoqueItem>>.Success(aggregated);
+        return Resultado<IReadOnlyList<BaixaEstoqueItem>>.Sucesso(agregados);
     }
 
-    private static ImprimirNotaResult ToResult(NotaFiscal nota, bool replayed) => new(
+    private static ImprimirNotaResultado ParaResultado(NotaFiscal nota, bool reexecutado) => new(
         nota.Id,
         nota.Numero,
         nota.Status,
-        nota.FechadaAt,
-        replayed);
+        nota.FechadaEm,
+        reexecutado);
 }

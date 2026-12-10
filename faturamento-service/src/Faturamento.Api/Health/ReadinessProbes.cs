@@ -5,104 +5,104 @@ namespace Faturamento.Api.Health;
 
 public interface IDatabaseReadinessProbe
 {
-    Task<bool> CheckAsync(CancellationToken cancellationToken);
+    Task<bool> VerificarAsync(CancellationToken cancellationToken);
 }
 
 public interface IRedisReadinessProbe
 {
-    Task<bool> CheckAsync(CancellationToken cancellationToken);
+    Task<bool> VerificarAsync(CancellationToken cancellationToken);
 }
 
 public sealed class DatabaseReadinessProbe : IDatabaseReadinessProbe
 {
-    private readonly DatabaseManager _database;
+    private readonly DatabaseManager _bancoDados;
 
-    public DatabaseReadinessProbe(DatabaseManager database)
+    public DatabaseReadinessProbe(DatabaseManager bancoDados)
     {
-        _database = database;
+        _bancoDados = bancoDados;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        _database.IsHealthyAsync(cancellationToken);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        _bancoDados.EstaSaudavelAsync(cancellationToken);
 }
 
 public sealed class RedisReadinessProbe : IRedisReadinessProbe, IAsyncDisposable
 {
-    private readonly ConfigurationOptions _options;
-    private readonly object _sync = new();
-    private Task<ConnectionMultiplexer>? _connectionTask;
+    private readonly ConfigurationOptions _opcoes;
+    private readonly object _sincronizacao = new();
+    private Task<ConnectionMultiplexer>? _tarefaConexao;
 
-    public RedisReadinessProbe(string connectionString)
+    public RedisReadinessProbe(string stringConexao)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
-        _options = ConfigurationOptions.Parse(connectionString);
-        _options.AbortOnConnectFail = false;
-        _options.ConnectTimeout = 3_000;
-        _options.AsyncTimeout = 3_000;
+        ArgumentException.ThrowIfNullOrWhiteSpace(stringConexao);
+        _opcoes = ConfigurationOptions.Parse(stringConexao);
+        _opcoes.AbortOnConnectFail = false;
+        _opcoes.ConnectTimeout = 3_000;
+        _opcoes.AsyncTimeout = 3_000;
     }
 
-    public async Task<bool> CheckAsync(CancellationToken cancellationToken)
+    public async Task<bool> VerificarAsync(CancellationToken cancellationToken)
     {
         try
         {
-            var connection = await GetConnectionAsync(cancellationToken).ConfigureAwait(false);
-            var latency = await connection.GetDatabase().PingAsync()
+            var conexao = await ObterConexaoAsync(cancellationToken).ConfigureAwait(false);
+            var latencia = await conexao.GetDatabase().PingAsync()
                 .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return latency >= TimeSpan.Zero;
+            return latencia >= TimeSpan.Zero;
         }
-        catch (Exception exception) when (
-            exception is RedisException or TimeoutException or OperationCanceledException)
+        catch (Exception excecao) when (
+            excecao is RedisException or TimeoutException or OperationCanceledException)
         {
-            ResetFaultedConnection();
+            ReiniciarConexaoComFalha();
             return false;
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        Task<ConnectionMultiplexer>? connectionTask;
-        lock (_sync)
+        Task<ConnectionMultiplexer>? tarefaConexao;
+        lock (_sincronizacao)
         {
-            connectionTask = _connectionTask;
-            _connectionTask = null;
+            tarefaConexao = _tarefaConexao;
+            _tarefaConexao = null;
         }
 
-        if (connectionTask is null)
+        if (tarefaConexao is null)
         {
             return;
         }
 
         try
         {
-            var connection = await connectionTask.ConfigureAwait(false);
-            await connection.DisposeAsync().ConfigureAwait(false);
+            var conexao = await tarefaConexao.ConfigureAwait(false);
+            await conexao.DisposeAsync().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is RedisException or TimeoutException)
+        catch (Exception excecao) when (excecao is RedisException or TimeoutException)
         {
-            // A connection that never completed successfully has nothing left to dispose.
+            // Uma conexão que nunca foi concluída com sucesso não possui recursos para descartar.
         }
     }
 
-    private Task<ConnectionMultiplexer> GetConnectionTask()
+    private Task<ConnectionMultiplexer> ObterTarefaConexao()
     {
-        lock (_sync)
+        lock (_sincronizacao)
         {
-            return _connectionTask ??= ConnectionMultiplexer.ConnectAsync(_options);
+            return _tarefaConexao ??= ConnectionMultiplexer.ConnectAsync(_opcoes);
         }
     }
 
-    private async Task<ConnectionMultiplexer> GetConnectionAsync(
+    private async Task<ConnectionMultiplexer> ObterConexaoAsync(
         CancellationToken cancellationToken) =>
-        await GetConnectionTask().WaitAsync(cancellationToken).ConfigureAwait(false);
+        await ObterTarefaConexao().WaitAsync(cancellationToken).ConfigureAwait(false);
 
-    private void ResetFaultedConnection()
+    private void ReiniciarConexaoComFalha()
     {
-        lock (_sync)
+        lock (_sincronizacao)
         {
-            if (_connectionTask?.IsFaulted == true || _connectionTask?.IsCanceled == true)
+            if (_tarefaConexao?.IsFaulted == true || _tarefaConexao?.IsCanceled == true)
             {
-                _connectionTask = null;
+                _tarefaConexao = null;
             }
         }
     }

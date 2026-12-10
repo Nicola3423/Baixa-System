@@ -9,124 +9,124 @@ public sealed class EstoqueDbContext : DbContext
     {
     }
 
-    public DbSet<ProdutoRecord> Produtos => Set<ProdutoRecord>();
+    public DbSet<ProdutoRegistro> Produtos => Set<ProdutoRegistro>();
 
-    public DbSet<EstoqueIdempotencyRecord> IdempotencyKeys =>
-        Set<EstoqueIdempotencyRecord>();
+    public DbSet<ChaveIdempotenciaEstoqueRegistro> ChavesIdempotencia =>
+        Set<ChaveIdempotenciaEstoqueRegistro>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
-        ConfigureModel(modelBuilder);
+        ConfigurarModelo(modelBuilder);
 
-    public static void ConfigureModel(ModelBuilder modelBuilder)
+    public static void ConfigurarModelo(ModelBuilder modelBuilder)
     {
-        modelBuilder.Entity<ProdutoRecord>(entity =>
+        modelBuilder.Entity<ProdutoRegistro>(entidade =>
         {
-            entity.ToTable("produtos", table =>
+            entidade.ToTable("produtos", tabela =>
             {
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_produtos_codigo_not_blank",
                     "btrim(codigo) <> ''");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_produtos_descricao_not_blank",
                     "btrim(descricao) <> ''");
-                table.HasCheckConstraint("ck_produtos_saldo_non_negative", "saldo >= 0");
-                table.HasCheckConstraint("ck_produtos_version_positive", "version > 0");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint("ck_produtos_saldo_non_negative", "saldo >= 0");
+                tabela.HasCheckConstraint("ck_produtos_version_positive", "version > 0");
+                tabela.HasCheckConstraint(
                     "ck_produtos_deleted_at",
                     "deleted_at IS NULL OR deleted_at >= created_at");
             });
-            entity.HasKey(row => row.Id).HasName("produtos_pkey");
-            entity.Property(row => row.Id).HasColumnName("id")
+            entidade.HasKey(linha => linha.Id).HasName("produtos_pkey");
+            entidade.Property(linha => linha.Id).HasColumnName("id")
                 .HasDefaultValueSql("gen_random_uuid()");
-            entity.Property(row => row.Codigo).HasColumnName("codigo").HasMaxLength(64)
+            entidade.Property(linha => linha.Codigo).HasColumnName("codigo").HasMaxLength(64)
                 .IsRequired();
-            entity.Property(row => row.Descricao).HasColumnName("descricao").HasMaxLength(255)
+            entidade.Property(linha => linha.Descricao).HasColumnName("descricao").HasMaxLength(255)
                 .IsRequired();
-            entity.Property(row => row.Saldo).HasColumnName("saldo").HasDefaultValue(0);
-            entity.Property(row => row.Version).HasColumnName("version")
+            entidade.Property(linha => linha.Saldo).HasColumnName("saldo").HasDefaultValue(0);
+            entidade.Property(linha => linha.Versao).HasColumnName("version")
                 .HasDefaultValue(1L)
                 .IsConcurrencyToken();
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at")
+            entidade.Property(linha => linha.CriadoEm).HasColumnName("created_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.UpdatedAt).HasColumnName("updated_at")
+            entidade.Property(linha => linha.AtualizadoEm).HasColumnName("updated_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.DeletedAt).HasColumnName("deleted_at")
+            entidade.Property(linha => linha.ExcluidoEm).HasColumnName("deleted_at")
                 .HasComment(
                     "Soft delete: produtos removidos permanecem armazenados e nao participam dos indices de ativos.");
-            entity.HasIndex(row => row.Codigo)
+            entidade.HasIndex(linha => linha.Codigo)
                 .HasDatabaseName("ux_produtos_codigo_ativos_covering")
                 .IsUnique()
                 .HasFilter("deleted_at IS NULL")
-                .IncludeProperties(row => new
+                .IncludeProperties(linha => new
                 {
-                    row.Id,
-                    row.Descricao,
-                    row.Saldo,
-                    row.Version,
-                    row.CreatedAt,
-                    row.UpdatedAt,
+                    linha.Id,
+                    linha.Descricao,
+                    linha.Saldo,
+                    linha.Versao,
+                    linha.CriadoEm,
+                    linha.AtualizadoEm,
                 });
-            entity.HasQueryFilter(row => row.DeletedAt == null);
+            entidade.HasQueryFilter(linha => linha.ExcluidoEm == null);
         });
 
-        modelBuilder.Entity<EstoqueIdempotencyRecord>(entity =>
+        modelBuilder.Entity<ChaveIdempotenciaEstoqueRegistro>(entidade =>
         {
-            entity.ToTable("idempotency_keys", table =>
+            entidade.ToTable("idempotency_keys", tabela =>
             {
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_scope_not_blank",
                     "btrim(scope) <> ''");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_key_not_blank",
                     "btrim(idempotency_key) <> ''");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_request_hash",
                     "request_hash ~ '^[[:xdigit:]]{64}$'");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_status",
                     "status IN ('PROCESSING', 'COMPLETED', 'FAILED')");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_response_status",
                     "response_status IS NULL OR response_status BETWEEN 100 AND 599");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_completed_response",
                     "status <> 'COMPLETED' OR response_status IS NOT NULL");
-                table.HasCheckConstraint(
+                tabela.HasCheckConstraint(
                     "ck_idempotency_keys_expiration",
                     "expires_at > created_at");
             });
-            entity.HasKey(row => new { row.Scope, row.IdempotencyKey })
+            entidade.HasKey(linha => new { linha.Escopo, linha.ChaveIdempotencia })
                 .HasName("idempotency_keys_pkey");
-            entity.Property(row => row.Scope).HasColumnName("scope").HasMaxLength(100)
+            entidade.Property(linha => linha.Escopo).HasColumnName("scope").HasMaxLength(100)
                 .IsRequired();
-            entity.Property(row => row.IdempotencyKey).HasColumnName("idempotency_key")
+            entidade.Property(linha => linha.ChaveIdempotencia).HasColumnName("idempotency_key")
                 .HasMaxLength(255)
                 .IsRequired();
-            entity.Property(row => row.RequestHash).HasColumnName("request_hash")
+            entidade.Property(linha => linha.HashRequisicao).HasColumnName("request_hash")
                 .HasMaxLength(64)
                 .IsRequired();
-            entity.Property(row => row.Status).HasColumnName("status").HasMaxLength(16)
+            entidade.Property(linha => linha.Status).HasColumnName("status").HasMaxLength(16)
                 .HasDefaultValue("PROCESSING")
                 .IsRequired();
-            entity.Property(row => row.ResponseStatus).HasColumnName("response_status");
-            entity.Property(row => row.ResponseHeaders).HasColumnName("response_headers")
+            entidade.Property(linha => linha.StatusResposta).HasColumnName("response_status");
+            entidade.Property(linha => linha.CabecalhosResposta).HasColumnName("response_headers")
                 .HasColumnType("jsonb");
-            entity.Property(row => row.ResponseBody).HasColumnName("response_body")
+            entidade.Property(linha => linha.CorpoResposta).HasColumnName("response_body")
                 .HasColumnType("jsonb");
-            entity.Property(row => row.ResourceId).HasColumnName("resource_id");
-            entity.Property(row => row.LockedUntil).HasColumnName("locked_until");
-            entity.Property(row => row.CreatedAt).HasColumnName("created_at")
+            entidade.Property(linha => linha.RecursoId).HasColumnName("resource_id");
+            entidade.Property(linha => linha.BloqueadoAte).HasColumnName("locked_until");
+            entidade.Property(linha => linha.CriadoEm).HasColumnName("created_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.UpdatedAt).HasColumnName("updated_at")
+            entidade.Property(linha => linha.AtualizadoEm).HasColumnName("updated_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP");
-            entity.Property(row => row.ExpiresAt).HasColumnName("expires_at")
+            entidade.Property(linha => linha.ExpiraEm).HasColumnName("expires_at")
                 .HasDefaultValueSql("CURRENT_TIMESTAMP + INTERVAL '24 hours'");
-            entity.HasIndex(row => row.ExpiresAt)
+            entidade.HasIndex(linha => linha.ExpiraEm)
                 .HasDatabaseName("idx_idempotency_keys_expires_at");
-            entity.HasIndex(row => row.LockedUntil)
+            entidade.HasIndex(linha => linha.BloqueadoAte)
                 .HasDatabaseName("idx_idempotency_keys_processing_locked_until")
                 .HasFilter("status = 'PROCESSING'");
-            entity.HasIndex(row => new { row.Scope, row.ResourceId })
+            entidade.HasIndex(linha => new { linha.Escopo, linha.RecursoId })
                 .HasDatabaseName("ux_idempotency_keys_scope_resource_active")
                 .IsUnique()
                 .HasFilter(
@@ -135,7 +135,7 @@ public sealed class EstoqueDbContext : DbContext
     }
 }
 
-public sealed class ProdutoRecord
+public sealed class ProdutoRegistro
 {
     public Guid Id { get; set; }
 
@@ -145,38 +145,38 @@ public sealed class ProdutoRecord
 
     public int Saldo { get; set; }
 
-    public long Version { get; set; }
+    public long Versao { get; set; }
 
-    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset CriadoEm { get; set; }
 
-    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset AtualizadoEm { get; set; }
 
-    public DateTimeOffset? DeletedAt { get; set; }
+    public DateTimeOffset? ExcluidoEm { get; set; }
 }
 
-public sealed class EstoqueIdempotencyRecord
+public sealed class ChaveIdempotenciaEstoqueRegistro
 {
-    public string Scope { get; set; } = string.Empty;
+    public string Escopo { get; set; } = string.Empty;
 
-    public string IdempotencyKey { get; set; } = string.Empty;
+    public string ChaveIdempotencia { get; set; } = string.Empty;
 
-    public string RequestHash { get; set; } = string.Empty;
+    public string HashRequisicao { get; set; } = string.Empty;
 
     public string Status { get; set; } = string.Empty;
 
-    public short? ResponseStatus { get; set; }
+    public short? StatusResposta { get; set; }
 
-    public string? ResponseHeaders { get; set; }
+    public string? CabecalhosResposta { get; set; }
 
-    public string? ResponseBody { get; set; }
+    public string? CorpoResposta { get; set; }
 
-    public Guid? ResourceId { get; set; }
+    public Guid? RecursoId { get; set; }
 
-    public DateTimeOffset? LockedUntil { get; set; }
+    public DateTimeOffset? BloqueadoAte { get; set; }
 
-    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset CriadoEm { get; set; }
 
-    public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset AtualizadoEm { get; set; }
 
-    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset ExpiraEm { get; set; }
 }

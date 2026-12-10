@@ -5,28 +5,28 @@ namespace Faturamento.Application.Interfaces;
 
 public interface INotaRepository
 {
-    Task<Result<NotaFiscal>> CreateAsync(
+    Task<Resultado<NotaFiscal>> CriarAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
+        DateTimeOffset agora,
         CancellationToken cancellationToken);
 
-    Task<Result<NotaFiscal>> GetByIdAsync(
+    Task<Resultado<NotaFiscal>> ObterPorIdAsync(
         Guid id,
         CancellationToken cancellationToken);
 
-    Task<Result<IReadOnlyList<NotaFiscal>>> ListAsync(
-        long? beforeNumero,
-        int take,
+    Task<Resultado<IReadOnlyList<NotaFiscal>>> ListarAsync(
+        long? antesDoNumero,
+        int quantidade,
         CancellationToken cancellationToken);
 
-    Task<Result<NotaFiscal>> ReplaceItemsAsync(
+    Task<Resultado<NotaFiscal>> SubstituirItensAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
+        DateTimeOffset agora,
         CancellationToken cancellationToken);
 
-    Task<Result> DeleteAsync(
+    Task<Resultado> ExcluirAsync(
         Guid id,
         CancellationToken cancellationToken);
 }

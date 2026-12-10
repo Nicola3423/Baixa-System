@@ -1,21 +1,23 @@
+using System.Text.Json.Serialization;
+
 namespace Faturamento.Application.DTOs;
 
-#region Commands & Queries (Entrada da Camada de Aplicação)
+#region Comandos e Consultas (Entrada da Camada de Aplicação)
 
 public sealed record NotaItemCommand(
     Guid ProdutoId,
     int Quantidade);
 
-public sealed record CreateNotaCommand(
+public sealed record CriarNotaCommand(
     IReadOnlyList<NotaItemCommand>? Itens);
 
-public sealed record UpdateNotaCommand(
+public sealed record AtualizarNotaCommand(
     Guid Id,
     IReadOnlyList<NotaItemCommand>? Itens);
 
-public sealed record ListNotasQuery(
+public sealed record ListarNotasQuery(
     string? Cursor,
-    int Limit = 50);
+    int Limite = 50);
 
 #endregion
 
@@ -33,13 +35,13 @@ public sealed record NotaFiscalDto(
     long Numero,
     string Status,
     IReadOnlyList<ItemNotaDto> Itens,
-    DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt,
-    DateTimeOffset? FechadaAt);
+    [property: JsonPropertyName("createdAt")] DateTimeOffset CriadoEm,
+    [property: JsonPropertyName("updatedAt")] DateTimeOffset AtualizadoEm,
+    [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm);
 
 public sealed record NotaPageDto(
-    IReadOnlyList<NotaFiscalDto> Items,
-    string? NextCursor,
-    bool HasMore);
+    [property: JsonPropertyName("items")] IReadOnlyList<NotaFiscalDto> Itens,
+    [property: JsonPropertyName("nextCursor")] string? ProximoCursor,
+    [property: JsonPropertyName("hasMore")] bool TemMais);
 
 #endregion

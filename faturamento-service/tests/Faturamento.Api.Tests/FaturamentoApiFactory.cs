@@ -16,25 +16,25 @@ namespace Faturamento.Api.Tests;
 
 public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
 {
-    public const string Issuer = "test-issuer";
-    public const string Audience = "test-audience";
-    public const string Secret = "test-secret-with-at-least-thirty-two-bytes-123456";
-    public const string EstoqueServiceToken = "test-estoque-service-token-with-32-bytes-123456";
-    public const string GatewayServiceToken = "test-gateway-service-token-with-32-bytes-123456";
+    public const string Emissor = "test-issuer";
+    public const string Audiencia = "test-audience";
+    public const string Segredo = "test-secret-with-at-least-thirty-two-bytes-123456";
+    public const string TokenServicoEstoque = "test-estoque-service-token-with-32-bytes-123456";
+    public const string TokenServicoGateway = "test-gateway-service-token-with-32-bytes-123456";
 
-    public FakeImprimirNotaUseCase UseCase { get; } = new();
-    public FakeNotaRepository NotaRepository { get; } = new();
-    public FakeEstoqueClient EstoqueClient { get; } = new();
-    public FakeDatabaseProbe DatabaseProbe { get; } = new();
-    public FakeRedisProbe RedisProbe { get; } = new();
+    public CasoUsoImpressaoFake CasoUsoImpressao { get; } = new();
+    public RepositorioNotaFake RepositorioNota { get; } = new();
+    public EstoqueClientFake EstoqueClient { get; } = new();
+    public SondaBancoFake SondaBanco { get; } = new();
+    public SondaRedisFake SondaRedis { get; } = new();
 
-    public void ResetFakes()
+    public void ReiniciarFakes()
     {
-        UseCase.Reset();
-        NotaRepository.Reset();
-        EstoqueClient.Reset();
-        DatabaseProbe.Reset();
-        RedisProbe.Reset();
+        CasoUsoImpressao.Reiniciar();
+        RepositorioNota.Reiniciar();
+        EstoqueClient.Reiniciar();
+        SondaBanco.Reiniciar();
+        SondaRedis.Reiniciar();
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -44,256 +44,256 @@ public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
             "ConnectionStrings:Postgres",
             "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test");
         builder.UseSetting("Redis:ConnectionString", "127.0.0.1:1,abortConnect=false");
-        builder.UseSetting("Jwt:Issuer", Issuer);
-        builder.UseSetting("Jwt:Audience", Audience);
-        builder.UseSetting("Jwt:Secret", Secret);
+        builder.UseSetting("Jwt:Issuer", Emissor);
+        builder.UseSetting("Jwt:Audience", Audiencia);
+        builder.UseSetting("Jwt:Secret", Segredo);
         builder.UseSetting("Jwt:ClockSkewSeconds", "0");
         builder.UseSetting("Services:EstoqueUrl", "http://127.0.0.1:1");
-        builder.UseSetting("Services:EstoqueServiceToken", EstoqueServiceToken);
-        builder.UseSetting("GATEWAY_SERVICE_TOKEN", GatewayServiceToken);
-        builder.ConfigureAppConfiguration((_, configuration) =>
+        builder.UseSetting("Services:EstoqueServiceToken", TokenServicoEstoque);
+        builder.UseSetting("GATEWAY_SERVICE_TOKEN", TokenServicoGateway);
+        builder.ConfigureAppConfiguration((_, configuracao) =>
         {
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            configuracao.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Postgres"] =
                     "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test",
                 ["Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
-                ["Jwt:Issuer"] = Issuer,
-                ["Jwt:Audience"] = Audience,
-                ["Jwt:Secret"] = Secret,
+                ["Jwt:Issuer"] = Emissor,
+                ["Jwt:Audience"] = Audiencia,
+                ["Jwt:Secret"] = Segredo,
                 ["Jwt:ClockSkewSeconds"] = "0",
                 ["Services:EstoqueUrl"] = "http://127.0.0.1:1",
-                ["Services:EstoqueServiceToken"] = EstoqueServiceToken,
-                ["GATEWAY_SERVICE_TOKEN"] = GatewayServiceToken,
+                ["Services:EstoqueServiceToken"] = TokenServicoEstoque,
+                ["GATEWAY_SERVICE_TOKEN"] = TokenServicoGateway,
             });
         });
-        builder.ConfigureTestServices(services =>
+        builder.ConfigureTestServices(servicos =>
         {
-            services.RemoveAll<IImprimirNotaUseCase>();
-            services.RemoveAll<INotaRepository>();
-            services.RemoveAll<IEstoqueClient>();
-            services.RemoveAll<IDatabaseReadinessProbe>();
-            services.RemoveAll<IRedisReadinessProbe>();
-            services.AddSingleton<IImprimirNotaUseCase>(UseCase);
-            services.AddSingleton<INotaRepository>(NotaRepository);
-            services.AddSingleton<IEstoqueClient>(EstoqueClient);
-            services.AddSingleton<IDatabaseReadinessProbe>(DatabaseProbe);
-            services.AddSingleton<IRedisReadinessProbe>(RedisProbe);
+            servicos.RemoveAll<IImprimirNotaUseCase>();
+            servicos.RemoveAll<INotaRepository>();
+            servicos.RemoveAll<IEstoqueClient>();
+            servicos.RemoveAll<IDatabaseReadinessProbe>();
+            servicos.RemoveAll<IRedisReadinessProbe>();
+            servicos.AddSingleton<IImprimirNotaUseCase>(CasoUsoImpressao);
+            servicos.AddSingleton<INotaRepository>(RepositorioNota);
+            servicos.AddSingleton<IEstoqueClient>(EstoqueClient);
+            servicos.AddSingleton<IDatabaseReadinessProbe>(SondaBanco);
+            servicos.AddSingleton<IRedisReadinessProbe>(SondaRedis);
         });
     }
 }
 
-public sealed class FakeEstoqueClient : IEstoqueClient
+public sealed class EstoqueClientFake : IEstoqueClient
 {
-    public int ResolveCalls { get; private set; }
-    public IReadOnlyCollection<Guid>? LastResolvedIds { get; private set; }
-    public string? LastCorrelationId { get; private set; }
-    public string? LastAuthorization { get; private set; }
-    public Result<IReadOnlyList<ProdutoSnapshot>>? ResultToReturn { get; set; }
+    public int ChamadasResolver { get; private set; }
+    public IReadOnlyCollection<Guid>? UltimosIdsResolvidos { get; private set; }
+    public string? UltimoCorrelationId { get; private set; }
+    public string? UltimaAutorizacao { get; private set; }
+    public Resultado<IReadOnlyList<ProdutoSnapshot>>? ResultadoRetorno { get; set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        ResolveCalls = 0;
-        LastResolvedIds = null;
-        LastCorrelationId = null;
-        LastAuthorization = null;
-        ResultToReturn = null;
+        ChamadasResolver = 0;
+        UltimosIdsResolvidos = null;
+        UltimoCorrelationId = null;
+        UltimaAutorizacao = null;
+        ResultadoRetorno = null;
     }
 
-    public Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+    public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
         IReadOnlyCollection<Guid> produtoIds,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        ResolveCalls++;
-        LastResolvedIds = produtoIds.ToArray();
-        LastCorrelationId = correlationId;
-        LastAuthorization = authorization;
-        var result = ResultToReturn ?? Result<IReadOnlyList<ProdutoSnapshot>>.Success(
-            produtoIds.Select((id, index) => new ProdutoSnapshot(
+        ChamadasResolver++;
+        UltimosIdsResolvidos = produtoIds.ToArray();
+        UltimoCorrelationId = correlationId;
+        UltimaAutorizacao = autorizacao;
+        var resultado = ResultadoRetorno ?? Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso(
+            produtoIds.Select((id, indice) => new ProdutoSnapshot(
                 id,
-                $"SKU-AUTH-{index + 1}",
-                $"Produto autoritativo {index + 1}")).ToArray());
-        return Task.FromResult(result);
+                $"SKU-AUTH-{indice + 1}",
+                $"Produto autoritativo {indice + 1}")).ToArray());
+        return Task.FromResult(resultado);
     }
 
-    public Task<Result> BaixarAsync(
-        BaixaEstoqueRequest request,
+    public Task<Resultado> BaixarAsync(
+        BaixaEstoqueRequest requisicao,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken) =>
-        Task.FromResult(Result.Success());
+        Task.FromResult(Resultado.Sucesso());
 }
 
-public sealed class FakeNotaRepository : INotaRepository
+public sealed class RepositorioNotaFake : INotaRepository
 {
-    private static readonly DateTimeOffset Now =
+    private static readonly DateTimeOffset Agora =
         new(2026, 8, 16, 12, 0, 0, TimeSpan.Zero);
 
-    public Result<NotaFiscal> GetResult { get; set; } =
-        Result<NotaFiscal>.Failure(Faturamento.Domain.Common.Errors.InvoiceNotFound);
-    public Result<IReadOnlyList<NotaFiscal>> ListResult { get; set; } =
-        Result<IReadOnlyList<NotaFiscal>>.Success([]);
-    public Result<NotaFiscal>? MutationResult { get; set; }
-    public Result DeleteResult { get; set; } = Result.Success();
-    public IReadOnlyList<ItemNota>? LastItems { get; private set; }
-    public long? LastBeforeNumero { get; private set; }
-    public int? LastTake { get; private set; }
+    public Resultado<NotaFiscal> ResultadoConsulta { get; set; } =
+        Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
+    public Resultado<IReadOnlyList<NotaFiscal>> ResultadoListagem { get; set; } =
+        Resultado<IReadOnlyList<NotaFiscal>>.Sucesso([]);
+    public Resultado<NotaFiscal>? ResultadoMutacao { get; set; }
+    public Resultado ResultadoExclusao { get; set; } = Resultado.Sucesso();
+    public IReadOnlyList<ItemNota>? UltimosItens { get; private set; }
+    public long? UltimoAntesDoNumero { get; private set; }
+    public int? UltimaQuantidade { get; private set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        GetResult = Result<NotaFiscal>.Failure(Faturamento.Domain.Common.Errors.InvoiceNotFound);
-        ListResult = Result<IReadOnlyList<NotaFiscal>>.Success([]);
-        MutationResult = null;
-        DeleteResult = Result.Success();
-        LastItems = null;
-        LastBeforeNumero = null;
-        LastTake = null;
+        ResultadoConsulta = Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
+        ResultadoListagem = Resultado<IReadOnlyList<NotaFiscal>>.Sucesso([]);
+        ResultadoMutacao = null;
+        ResultadoExclusao = Resultado.Sucesso();
+        UltimosItens = null;
+        UltimoAntesDoNumero = null;
+        UltimaQuantidade = null;
     }
 
-    public Task<Result<NotaFiscal>> CreateAsync(
+    public Task<Resultado<NotaFiscal>> CriarAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
+        DateTimeOffset agora,
         CancellationToken cancellationToken)
     {
-        LastItems = itens;
-        return Task.FromResult(MutationResult ?? CreateInvoice(id, 101, itens, now));
+        UltimosItens = itens;
+        return Task.FromResult(ResultadoMutacao ?? CriarNota(id, 101, itens, agora));
     }
 
-    public Task<Result<NotaFiscal>> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
-        Task.FromResult(GetResult);
+    public Task<Resultado<NotaFiscal>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken) =>
+        Task.FromResult(ResultadoConsulta);
 
-    public Task<Result<IReadOnlyList<NotaFiscal>>> ListAsync(
-        long? beforeNumero,
-        int take,
+    public Task<Resultado<IReadOnlyList<NotaFiscal>>> ListarAsync(
+        long? antesDoNumero,
+        int quantidade,
         CancellationToken cancellationToken)
     {
-        LastBeforeNumero = beforeNumero;
-        LastTake = take;
-        return Task.FromResult(ListResult);
+        UltimoAntesDoNumero = antesDoNumero;
+        UltimaQuantidade = quantidade;
+        return Task.FromResult(ResultadoListagem);
     }
 
-    public Task<Result<NotaFiscal>> ReplaceItemsAsync(
+    public Task<Resultado<NotaFiscal>> SubstituirItensAsync(
         Guid id,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset now,
+        DateTimeOffset agora,
         CancellationToken cancellationToken)
     {
-        LastItems = itens;
-        return Task.FromResult(MutationResult ?? CreateInvoice(id, 101, itens, now));
+        UltimosItens = itens;
+        return Task.FromResult(ResultadoMutacao ?? CriarNota(id, 101, itens, agora));
     }
 
-    public Task<Result> DeleteAsync(Guid id, CancellationToken cancellationToken) =>
-        Task.FromResult(DeleteResult);
+    public Task<Resultado> ExcluirAsync(Guid id, CancellationToken cancellationToken) =>
+        Task.FromResult(ResultadoExclusao);
 
-    public static Result<NotaFiscal> CreateInvoice(
+    public static Resultado<NotaFiscal> CriarNota(
         Guid? id = null,
         long numero = 101,
-        IReadOnlyList<ItemNota>? items = null,
-        DateTimeOffset? now = null)
+        IReadOnlyList<ItemNota>? itens = null,
+        DateTimeOffset? agora = null)
     {
-        var invoiceId = id ?? Guid.NewGuid();
-        var createdAt = now ?? Now;
-        var invoiceItems = items ??
+        var notaId = id ?? Guid.NewGuid();
+        var criadoEm = agora ?? Agora;
+        var itensNota = itens ??
         [
-            ItemNota.Restore(
+            ItemNota.Restaurar(
                 Guid.NewGuid(),
-                invoiceId,
+                notaId,
                 Guid.NewGuid(),
                 "SKU-1",
                 "Produto 1",
                 2,
-                createdAt).Value!,
+                criadoEm).Valor!,
         ];
-        return NotaFiscal.Restore(
-            invoiceId,
+        return NotaFiscal.Restaurar(
+            notaId,
             numero,
             StatusNF.Aberta,
-            invoiceItems,
-            createdAt,
-            createdAt,
+            itensNota,
+            criadoEm,
+            criadoEm,
             null);
     }
 }
 
-public sealed class FakeImprimirNotaUseCase : IImprimirNotaUseCase
+public sealed class CasoUsoImpressaoFake : IImprimirNotaUseCase
 {
-    private static readonly DateTimeOffset ClosedAt =
+    private static readonly DateTimeOffset FechadaEm =
         new(2026, 8, 14, 12, 0, 0, TimeSpan.Zero);
 
-    public int CallCount { get; private set; }
+    public int ContagemChamadas { get; private set; }
     public Guid? NotaId { get; private set; }
-    public string? IdempotencyKey { get; private set; }
+    public string? ChaveIdempotencia { get; private set; }
     public string? CorrelationId { get; private set; }
-    public string? Authorization { get; private set; }
-    public Result<ImprimirNotaResult> Result { get; set; } = Success();
+    public string? Autorizacao { get; private set; }
+    public Resultado<ImprimirNotaResultado> Resultado { get; set; } = Sucesso();
 
-    public void Reset()
+    public void Reiniciar()
     {
-        CallCount = 0;
+        ContagemChamadas = 0;
         NotaId = null;
-        IdempotencyKey = null;
+        ChaveIdempotencia = null;
         CorrelationId = null;
-        Authorization = null;
-        Result = Success();
+        Autorizacao = null;
+        Resultado = Sucesso();
     }
 
-    public Task<Result<ImprimirNotaResult>> ExecuteAsync(
+    public Task<Resultado<ImprimirNotaResultado>> ExecutarAsync(
         Guid notaId,
-        string? idempotencyKey,
+        string? chaveIdempotencia,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        CallCount++;
+        ContagemChamadas++;
         NotaId = notaId;
-        IdempotencyKey = idempotencyKey;
+        ChaveIdempotencia = chaveIdempotencia;
         CorrelationId = correlationId;
-        Authorization = authorization;
-        return Task.FromResult(Result);
+        Autorizacao = autorizacao;
+        return Task.FromResult(Resultado);
     }
 
-    public static Result<ImprimirNotaResult> Success(bool replayed = false) =>
-        Result<ImprimirNotaResult>.Success(new ImprimirNotaResult(
+    public static Resultado<ImprimirNotaResultado> Sucesso(bool reexecutado = false) =>
+        Resultado<ImprimirNotaResultado>.Sucesso(new ImprimirNotaResultado(
             Guid.Parse("10000000-0000-0000-0000-000000000001"),
             42,
             StatusNF.Fechada,
-            ClosedAt,
-            replayed));
+            FechadaEm,
+            reexecutado));
 }
 
-public sealed class FakeDatabaseProbe : IDatabaseReadinessProbe
+public sealed class SondaBancoFake : IDatabaseReadinessProbe
 {
-    public bool IsReady { get; set; } = true;
-    public Exception? ExceptionToThrow { get; set; }
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoALancar { get; set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        IsReady = true;
-        ExceptionToThrow = null;
+        EstaPronto = true;
+        ExcecaoALancar = null;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        ExceptionToThrow is null
-            ? Task.FromResult(IsReady)
-            : Task.FromException<bool>(ExceptionToThrow);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoALancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoALancar);
 }
 
-public sealed class FakeRedisProbe : IRedisReadinessProbe
+public sealed class SondaRedisFake : IRedisReadinessProbe
 {
-    public bool IsReady { get; set; } = true;
-    public Exception? ExceptionToThrow { get; set; }
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoALancar { get; set; }
 
-    public void Reset()
+    public void Reiniciar()
     {
-        IsReady = true;
-        ExceptionToThrow = null;
+        EstaPronto = true;
+        ExcecaoALancar = null;
     }
 
-    public Task<bool> CheckAsync(CancellationToken cancellationToken) =>
-        ExceptionToThrow is null
-            ? Task.FromResult(IsReady)
-            : Task.FromException<bool>(ExceptionToThrow);
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoALancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoALancar);
 }

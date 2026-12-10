@@ -6,9 +6,9 @@ public sealed class PostgresFactAttribute : FactAttribute
     public PostgresFactAttribute()
     {
         if (string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable(PostgresIntegrationTests.ConnectionStringVariable)))
+                Environment.GetEnvironmentVariable(PostgresIntegrationTests.VariavelStringConexao)))
         {
-            Skip = $"Defina {PostgresIntegrationTests.ConnectionStringVariable} para executar este teste.";
+            Skip = $"Defina {PostgresIntegrationTests.VariavelStringConexao} para executar este teste.";
         }
     }
 }

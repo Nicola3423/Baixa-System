@@ -11,5 +11,5 @@ public sealed class AuthController : ControllerBase
     [HttpGet("validate")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
-    public IActionResult Validate() => NoContent();
+    public IActionResult Validar() => NoContent();
 }

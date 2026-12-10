@@ -6,34 +6,34 @@ namespace Estoque.Domain.Repositories;
 
 public interface IProdutoRepository
 {
-    Task<Result<Produto>> CreateAsync(Produto produto, CancellationToken cancellationToken);
+    Task<Resultado<Produto>> CriarAsync(Produto produto, CancellationToken cancellationToken);
 
-    Task<Result<Produto>> GetByIdAsync(Guid id, CancellationToken cancellationToken);
+    Task<Resultado<Produto>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken);
 
-    Task<Result<IReadOnlyList<Produto>>> ResolveActiveByIdsAsync(
+    Task<Resultado<IReadOnlyList<Produto>>> ResolverAtivosPorIdsAsync(
         IReadOnlyCollection<Guid> ids,
         CancellationToken cancellationToken);
 
-    Task<Result<IReadOnlyList<Produto>>> ListActiveAsync(
-        ProdutoCodigo? afterCodigo,
-        int take,
-        CancellationToken cancellationToken);
-
-    Task<Result<Produto>> UpdateDetailsAsync(
-        Guid id,
-        ProdutoCodigo codigo,
-        ProdutoDescricao descricao,
-        long expectedVersion,
-        CancellationToken cancellationToken);
-
-    Task<Result<Produto>> UpdateSaldoAsync(
-        Guid id,
-        long expectedVersion,
+    Task<Resultado<IReadOnlyList<Produto>>> ListarAtivosAsync(
+        ProdutoCodigo? aposCodigo,
         int quantidade,
         CancellationToken cancellationToken);
 
-    Task<Result> SoftDeleteAsync(
+    Task<Resultado<Produto>> AtualizarDetalhesAsync(
         Guid id,
-        long expectedVersion,
+        ProdutoCodigo codigo,
+        ProdutoDescricao descricao,
+        long versaoEsperada,
+        CancellationToken cancellationToken);
+
+    Task<Resultado<Produto>> AtualizarSaldoAsync(
+        Guid id,
+        long versaoEsperada,
+        int quantidade,
+        CancellationToken cancellationToken);
+
+    Task<Resultado> ExcluirLogicamenteAsync(
+        Guid id,
+        long versaoEsperada,
         CancellationToken cancellationToken);
 }

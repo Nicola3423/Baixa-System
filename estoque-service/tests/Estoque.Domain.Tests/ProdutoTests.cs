@@ -5,90 +5,89 @@ namespace Estoque.Domain.Tests;
 
 public sealed class ProdutoTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
-    private readonly TimeProvider _timeProvider = new FixedTimeProvider(Now);
+    private static readonly DateTimeOffset Agora = new(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+    private readonly TimeProvider _provedorTempo = new ProvedorTempoFixo(Agora);
 
     [Fact]
-    public void Create_NormalizesInputAndStartsAtVersionOne()
+    public void Criar_NormalizaEntradaEIniciaNaVersaoUm()
     {
-        var result = Produto.Create("  SKU-001  ", "  Produto teste  ", 10, _timeProvider);
+        var resultado = Produto.Criar("  SKU-001  ", "  Produto teste  ", 10, _provedorTempo);
 
-        Assert.True(result.IsSuccess);
-        Assert.NotEqual(Guid.Empty, result.Value!.Id);
-        Assert.Equal("SKU-001", result.Value.Codigo.Value);
-        Assert.Equal("Produto teste", result.Value.Descricao.Value);
-        Assert.Equal(10, result.Value.Saldo);
-        Assert.Equal(1, result.Value.Version);
-        Assert.Equal(Now, result.Value.CreatedAt);
+        Assert.True(resultado.EhSucesso);
+        Assert.NotEqual(Guid.Empty, resultado.Valor!.Id);
+        Assert.Equal("SKU-001", resultado.Valor.Codigo.Valor);
+        Assert.Equal("Produto teste", resultado.Valor.Descricao.Valor);
+        Assert.Equal(10, resultado.Valor.Saldo);
+        Assert.Equal(1, resultado.Valor.Versao);
+        Assert.Equal(Agora, resultado.Valor.CriadoEm);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void Create_RejectsMissingCode(string? code)
+    public void Criar_RejeitaCodigoAusente(string? codigo)
     {
-        var result = Produto.Create(code, "Produto", 0, _timeProvider);
+        var resultado = Produto.Criar(codigo, "Produto", 0, _provedorTempo);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidProductCode, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.CodigoProdutoInvalido, resultado.Erro);
     }
 
     [Fact]
-    public void Create_RejectsCodeAboveDatabaseLimit()
+    public void Criar_RejeitaCodigoAcimaDoLimiteDoBanco()
     {
-        var result = Produto.Create(new string('A', 65), "Produto", 0, _timeProvider);
+        var resultado = Produto.Criar(new string('A', 65), "Produto", 0, _provedorTempo);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidProductCode, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.CodigoProdutoInvalido, resultado.Erro);
     }
 
     [Fact]
-    public void Create_RejectsNegativeStock()
+    public void Criar_RejeitaSaldoNegativo()
     {
-        var result = Produto.Create("SKU", "Produto", -1, _timeProvider);
+        var resultado = Produto.Criar("SKU", "Produto", -1, _provedorTempo);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidStock, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.SaldoInvalido, resultado.Erro);
     }
 
     [Fact]
-    public void Restore_RejectsNonPositiveVersion()
+    public void Restaurar_RejeitaVersaoNaoPositiva()
     {
-        var result = Produto.Restore(
+        var resultado = Produto.Restaurar(
             Guid.NewGuid(),
             "SKU",
             "Produto",
             0,
             0,
-            Now,
-            Now,
+            Agora,
+            Agora,
             null);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidVersion, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.VersaoInvalida, resultado.Erro);
     }
 
     [Fact]
-    public void Restore_RejectsDeletionBeforeCreation()
+    public void Restaurar_RejeitaExclusaoAnteriorACriacao()
     {
-        var result = Produto.Restore(
+        var resultado = Produto.Restaurar(
             Guid.NewGuid(),
             "SKU",
             "Produto",
             0,
             1,
-            Now,
-            Now,
-            Now.AddSeconds(-1));
+            Agora,
+            Agora,
+            Agora.AddSeconds(-1));
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidDeletionDate, result.Error);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.DataExclusaoInvalida, resultado.Erro);
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    private sealed class ProvedorTempoFixo(DateTimeOffset agora) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public override DateTimeOffset GetUtcNow() => agora;
     }
 }
-

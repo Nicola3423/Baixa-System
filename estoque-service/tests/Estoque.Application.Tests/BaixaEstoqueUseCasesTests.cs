@@ -9,130 +9,130 @@ namespace Estoque.Application.Tests;
 public sealed class BaixaEstoqueUseCasesTests
 {
     [Fact]
-    public async Task Execute_AggregatesDuplicatesAndOrdersProductsBeforeRepositoryCall()
+    public async Task Executar_AgregaDuplicadosEOrdenaProdutosAntesDeChamarRepositorio()
     {
-        var firstId = Guid.Parse("10000000-0000-0000-0000-000000000001");
-        var secondId = Guid.Parse("20000000-0000-0000-0000-000000000002");
-        var repository = new FakeBaixaRepository();
-        var useCases = new BaixaEstoqueUseCases(repository);
+        var primeiroId = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        var segundoId = Guid.Parse("20000000-0000-0000-0000-000000000002");
+        var repositorio = new RepositorioBaixaFalso();
+        var casosUso = new BaixaEstoqueUseCases(repositorio);
 
-        var result = await useCases.ExecuteAsync(
+        var resultado = await casosUso.ExecutarAsync(
             new BaixaEstoqueCommand(
                 Guid.NewGuid(),
                 "nf-impressao:123",
                 [
-                    new BaixaEstoqueItemCommand(secondId, 2),
-                    new BaixaEstoqueItemCommand(firstId, 1),
-                    new BaixaEstoqueItemCommand(secondId, 3),
+                    new BaixaEstoqueItemCommand(segundoId, 2),
+                    new BaixaEstoqueItemCommand(primeiroId, 1),
+                    new BaixaEstoqueItemCommand(segundoId, 3),
                 ]),
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
+        Assert.True(resultado.EhSucesso);
         Assert.Equal(
-            [new BaixaEstoqueItem(firstId, 1), new BaixaEstoqueItem(secondId, 5)],
-            repository.LastItems);
-        Assert.Matches("^[0-9a-f]{64}$", repository.LastRequestHash);
+            [new BaixaEstoqueItem(primeiroId, 1), new BaixaEstoqueItem(segundoId, 5)],
+            repositorio.UltimosItens);
+        Assert.Matches("^[0-9a-f]{64}$", repositorio.UltimoHashRequisicao);
     }
 
     [Fact]
-    public async Task Execute_CanonicalHashIsIndependentFromItemOrderAndDuplicates()
+    public async Task Executar_HashCanonicoIndependeDaOrdemEDuplicidadeDosItens()
     {
-        var operationId = Guid.NewGuid();
-        var firstId = Guid.NewGuid();
-        var secondId = Guid.NewGuid();
-        var repository = new FakeBaixaRepository();
-        var useCases = new BaixaEstoqueUseCases(repository);
+        var operacaoId = Guid.NewGuid();
+        var primeiroId = Guid.NewGuid();
+        var segundoId = Guid.NewGuid();
+        var repositorio = new RepositorioBaixaFalso();
+        var casosUso = new BaixaEstoqueUseCases(repositorio);
 
-        await useCases.ExecuteAsync(
+        await casosUso.ExecutarAsync(
             new BaixaEstoqueCommand(
-                operationId,
+                operacaoId,
                 "same-key",
                 [
-                    new BaixaEstoqueItemCommand(firstId, 1),
-                    new BaixaEstoqueItemCommand(secondId, 2),
-                    new BaixaEstoqueItemCommand(firstId, 3),
+                    new BaixaEstoqueItemCommand(primeiroId, 1),
+                    new BaixaEstoqueItemCommand(segundoId, 2),
+                    new BaixaEstoqueItemCommand(primeiroId, 3),
                 ]),
             CancellationToken.None);
-        var firstHash = repository.LastRequestHash;
+        var primeiroHash = repositorio.UltimoHashRequisicao;
 
-        await useCases.ExecuteAsync(
+        await casosUso.ExecutarAsync(
             new BaixaEstoqueCommand(
-                operationId,
+                operacaoId,
                 "same-key",
                 [
-                    new BaixaEstoqueItemCommand(firstId, 4),
-                    new BaixaEstoqueItemCommand(secondId, 2),
+                    new BaixaEstoqueItemCommand(primeiroId, 4),
+                    new BaixaEstoqueItemCommand(segundoId, 2),
                 ]),
             CancellationToken.None);
 
-        Assert.Equal(firstHash, repository.LastRequestHash);
+        Assert.Equal(primeiroHash, repositorio.UltimoHashRequisicao);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public async Task Execute_RejectsMissingIdempotencyKey(string? key)
+    public async Task Executar_RejeitaChaveIdempotenciaAusente(string? chave)
     {
-        var repository = new FakeBaixaRepository();
-        var useCases = new BaixaEstoqueUseCases(repository);
+        var repositorio = new RepositorioBaixaFalso();
+        var casosUso = new BaixaEstoqueUseCases(repositorio);
 
-        var result = await useCases.ExecuteAsync(
+        var resultado = await casosUso.ExecutarAsync(
             new BaixaEstoqueCommand(
                 Guid.NewGuid(),
-                key,
+                chave,
                 [new BaixaEstoqueItemCommand(Guid.NewGuid(), 1)]),
             CancellationToken.None);
 
-        Assert.Equal(Errors.InvalidIdempotencyKey, result.Error);
-        Assert.Equal(0, repository.Calls);
+        Assert.Equal(ErrosDominio.ChaveIdempotenciaInvalida, resultado.Erro);
+        Assert.Equal(0, repositorio.Chamadas);
     }
 
     [Fact]
-    public async Task Execute_RejectsQuantityOverflowAfterAggregation()
+    public async Task Executar_RejeitaEstouroDeQuantidadeAposAgregacao()
     {
-        var productId = Guid.NewGuid();
-        var repository = new FakeBaixaRepository();
-        var useCases = new BaixaEstoqueUseCases(repository);
+        var produtoId = Guid.NewGuid();
+        var repositorio = new RepositorioBaixaFalso();
+        var casosUso = new BaixaEstoqueUseCases(repositorio);
 
-        var result = await useCases.ExecuteAsync(
+        var resultado = await casosUso.ExecutarAsync(
             new BaixaEstoqueCommand(
                 Guid.NewGuid(),
                 "key",
                 [
-                    new BaixaEstoqueItemCommand(productId, int.MaxValue),
-                    new BaixaEstoqueItemCommand(productId, 1),
+                    new BaixaEstoqueItemCommand(produtoId, int.MaxValue),
+                    new BaixaEstoqueItemCommand(produtoId, 1),
                 ]),
             CancellationToken.None);
 
-        Assert.Equal(Errors.InvalidDebitQuantity, result.Error);
-        Assert.Equal(0, repository.Calls);
+        Assert.Equal(ErrosDominio.QuantidadeBaixaInvalida, resultado.Erro);
+        Assert.Equal(0, repositorio.Chamadas);
     }
 
-    private sealed class FakeBaixaRepository : IEstoqueBaixaRepository
+    private sealed class RepositorioBaixaFalso : IEstoqueBaixaRepository
     {
-        public int Calls { get; private set; }
-        public string? LastRequestHash { get; private set; }
-        public IReadOnlyList<BaixaEstoqueItem>? LastItems { get; private set; }
+        public int Chamadas { get; private set; }
+        public string? UltimoHashRequisicao { get; private set; }
+        public IReadOnlyList<BaixaEstoqueItem>? UltimosItens { get; private set; }
 
-        public Task<Result<BaixaEstoqueResultado>> DebitBatchAsync(
+        public Task<Resultado<BaixaEstoqueResultado>> BaixarEmLoteAsync(
             Guid operacaoId,
-            string idempotencyKey,
-            string requestHash,
+            string chaveIdempotencia,
+            string hashRequisicao,
             IReadOnlyList<BaixaEstoqueItem> itens,
             CancellationToken cancellationToken)
         {
-            Calls++;
-            LastRequestHash = requestHash;
-            LastItems = itens;
-            var receipt = new BaixaEstoqueResultado(
+            Chamadas++;
+            UltimoHashRequisicao = hashRequisicao;
+            UltimosItens = itens;
+            var comprovante = new BaixaEstoqueResultado(
                 operacaoId,
                 itens.Select(item => new BaixaEstoqueItemResultado(
                     item.ProdutoId,
                     10 - item.Quantidade,
                     2)).ToArray(),
-                Replayed: false);
-            return Task.FromResult(Result<BaixaEstoqueResultado>.Success(receipt));
+                Reexecutado: false);
+            return Task.FromResult(Resultado<BaixaEstoqueResultado>.Sucesso(comprovante));
         }
     }
 }

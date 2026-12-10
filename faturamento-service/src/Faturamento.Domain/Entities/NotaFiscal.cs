@@ -10,17 +10,17 @@ public sealed class NotaFiscal
         long numero,
         StatusNF status,
         IReadOnlyList<ItemNota> itens,
-        DateTimeOffset createdAt,
-        DateTimeOffset updatedAt,
-        DateTimeOffset? fechadaAt)
+        DateTimeOffset criadoEm,
+        DateTimeOffset atualizadoEm,
+        DateTimeOffset? fechadaEm)
     {
         Id = id;
         Numero = numero;
         Status = status;
         Itens = itens;
-        CreatedAt = createdAt;
-        UpdatedAt = updatedAt;
-        FechadaAt = fechadaAt;
+        CriadoEm = criadoEm;
+        AtualizadoEm = atualizadoEm;
+        FechadaEm = fechadaEm;
     }
 
     public Guid Id { get; }
@@ -31,96 +31,96 @@ public sealed class NotaFiscal
 
     public IReadOnlyList<ItemNota> Itens { get; }
 
-    public DateTimeOffset CreatedAt { get; }
+    public DateTimeOffset CriadoEm { get; }
 
-    public DateTimeOffset UpdatedAt { get; }
+    public DateTimeOffset AtualizadoEm { get; }
 
-    public DateTimeOffset? FechadaAt { get; }
+    public DateTimeOffset? FechadaEm { get; }
 
-    public static Result<NotaFiscal> Restore(
+    public static Resultado<NotaFiscal> Restaurar(
         Guid id,
         long numero,
         StatusNF status,
         IEnumerable<ItemNota>? itens,
-        DateTimeOffset createdAt,
-        DateTimeOffset updatedAt,
-        DateTimeOffset? fechadaAt)
+        DateTimeOffset criadoEm,
+        DateTimeOffset atualizadoEm,
+        DateTimeOffset? fechadaEm)
     {
         if (id == Guid.Empty)
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceId);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.IdNotaInvalido);
         }
 
         if (numero <= 0)
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceNumber);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.NumeroNotaInvalido);
         }
 
         if (!Enum.IsDefined(status))
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceStatus);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.StatusNotaInvalido);
         }
 
-        if (createdAt == default || updatedAt < createdAt)
+        if (criadoEm == default || atualizadoEm < criadoEm)
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceDates);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.DatasNotaInvalidas);
         }
 
-        if ((status == StatusNF.Aberta && fechadaAt.HasValue) ||
-            (status == StatusNF.Fechada && !fechadaAt.HasValue) ||
-            (fechadaAt.HasValue && fechadaAt.Value < createdAt))
+        if ((status == StatusNF.Aberta && fechadaEm.HasValue) ||
+            (status == StatusNF.Fechada && !fechadaEm.HasValue) ||
+            (fechadaEm.HasValue && fechadaEm.Value < criadoEm))
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceDates);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.DatasNotaInvalidas);
         }
 
-        var itemArray = itens?.ToArray() ?? [];
-        if (itemArray.Any(item => item.NotaFiscalId != id))
+        var vetorItens = itens?.ToArray() ?? [];
+        if (vetorItens.Any(item => item.NotaFiscalId != id))
         {
-            return Result<NotaFiscal>.Failure(Errors.ItemInvoiceMismatch);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.ItemOutraNota);
         }
 
-        return Result<NotaFiscal>.Success(new NotaFiscal(
+        return Resultado<NotaFiscal>.Sucesso(new NotaFiscal(
             id,
             numero,
             status,
-            Array.AsReadOnly(itemArray),
-            createdAt,
-            updatedAt,
-            fechadaAt));
+            Array.AsReadOnly(vetorItens),
+            criadoEm,
+            atualizadoEm,
+            fechadaEm));
     }
 
-    public Result ValidateForPrinting()
+    public Resultado ValidarParaImpressao()
     {
         if (Status != StatusNF.Aberta)
         {
-            return Result.Failure(Errors.InvoiceNotOpen);
+            return Resultado.Falha(ErrosDominio.NotaNaoAberta);
         }
 
         return Itens.Count == 0
-            ? Result.Failure(Errors.InvoiceHasNoItems)
-            : Result.Success();
+            ? Resultado.Falha(ErrosDominio.NotaSemItens)
+            : Resultado.Sucesso();
     }
 
-    public Result<NotaFiscal> Fechar(DateTimeOffset now)
+    public Resultado<NotaFiscal> Fechar(DateTimeOffset agora)
     {
-        var printable = ValidateForPrinting();
-        if (printable.IsFailure)
+        var imprimivel = ValidarParaImpressao();
+        if (imprimivel.EhFalha)
         {
-            return Result<NotaFiscal>.Failure(printable.Error);
+            return Resultado<NotaFiscal>.Falha(imprimivel.Erro);
         }
 
-        if (now < CreatedAt)
+        if (agora < CriadoEm)
         {
-            return Result<NotaFiscal>.Failure(Errors.InvalidInvoiceDates);
+            return Resultado<NotaFiscal>.Falha(ErrosDominio.DatasNotaInvalidas);
         }
 
-        return Result<NotaFiscal>.Success(new NotaFiscal(
+        return Resultado<NotaFiscal>.Sucesso(new NotaFiscal(
             Id,
             Numero,
             StatusNF.Fechada,
             Itens,
-            CreatedAt,
-            now,
-            now));
+            CriadoEm,
+            agora,
+            agora));
     }
 }

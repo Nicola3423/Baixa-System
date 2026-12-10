@@ -8,208 +8,208 @@ namespace Estoque.Application.UseCases;
 
 public sealed class ProdutoUseCases
 {
-    public const int DefaultPageSize = 20;
-    public const int MaxPageSize = 100;
+    public const int TamanhoPadraoPagina = 20;
+    public const int TamanhoMaximoPagina = 100;
 
-    private readonly IProdutoRepository _repository;
-    private readonly TimeProvider _timeProvider;
+    private readonly IProdutoRepository _repositorio;
+    private readonly TimeProvider _provedorTempo;
 
-    public ProdutoUseCases(IProdutoRepository repository, TimeProvider timeProvider)
+    public ProdutoUseCases(IProdutoRepository repositorio, TimeProvider provedorTempo)
     {
-        _repository = repository;
-        _timeProvider = timeProvider;
+        _repositorio = repositorio;
+        _provedorTempo = provedorTempo;
     }
 
-    public async Task<Result<ProdutoDto>> CreateAsync(
-        CreateProdutoCommand command,
+    public async Task<Resultado<ProdutoDto>> CriarAsync(
+        CriarProdutoCommand comando,
         CancellationToken cancellationToken)
     {
-        var produto = Produto.Create(command.Codigo, command.Descricao, command.Saldo, _timeProvider);
-        if (produto.IsFailure)
+        var produto = Produto.Criar(comando.Codigo, comando.Descricao, comando.Saldo, _provedorTempo);
+        if (produto.EhFalha)
         {
-            return Result<ProdutoDto>.Failure(produto.Error);
+            return Resultado<ProdutoDto>.Falha(produto.Erro);
         }
 
-        var created = await _repository.CreateAsync(produto.Value!, cancellationToken).ConfigureAwait(false);
-        return Map(created);
+        var criado = await _repositorio.CriarAsync(produto.Valor!, cancellationToken).ConfigureAwait(false);
+        return Mapear(criado);
     }
 
-    public async Task<Result<ProdutoDto>> GetByIdAsync(Guid id, CancellationToken cancellationToken)
+    public async Task<Resultado<ProdutoDto>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken)
     {
         if (id == Guid.Empty)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidProductId);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.IdProdutoInvalido);
         }
 
-        var produto = await _repository.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
-        return Map(produto);
+        var produto = await _repositorio.ObterPorIdAsync(id, cancellationToken).ConfigureAwait(false);
+        return Mapear(produto);
     }
 
-    public async Task<Result<ResolveProdutosDto>> ResolveActiveAsync(
-        ResolveProdutosCommand command,
+    public async Task<Resultado<ResolverProdutosDto>> ResolverAtivosAsync(
+        ResolverProdutosCommand comando,
         CancellationToken cancellationToken)
     {
-        if (command.ProdutoIds is null || command.ProdutoIds.Count == 0)
+        if (comando.ProdutoIds is null || comando.ProdutoIds.Count == 0)
         {
-            return Result<ResolveProdutosDto>.Failure(Errors.EmptyProductLookup);
+            return Resultado<ResolverProdutosDto>.Falha(ErrosDominio.ConsultaProdutosVazia);
         }
 
-        if (command.ProdutoIds.Count > MaxPageSize)
+        if (comando.ProdutoIds.Count > TamanhoMaximoPagina)
         {
-            return Result<ResolveProdutosDto>.Failure(Errors.TooManyProductsInLookup);
+            return Resultado<ResolverProdutosDto>.Falha(ErrosDominio.LimiteConsultaProdutosExcedido);
         }
 
-        if (command.ProdutoIds.Any(id => id == Guid.Empty))
+        if (comando.ProdutoIds.Any(id => id == Guid.Empty))
         {
-            return Result<ResolveProdutosDto>.Failure(Errors.InvalidProductId);
+            return Resultado<ResolverProdutosDto>.Falha(ErrosDominio.IdProdutoInvalido);
         }
 
-        if (command.ProdutoIds.Distinct().Count() != command.ProdutoIds.Count)
+        if (comando.ProdutoIds.Distinct().Count() != comando.ProdutoIds.Count)
         {
-            return Result<ResolveProdutosDto>.Failure(Errors.DuplicateProductInLookup);
+            return Resultado<ResolverProdutosDto>.Falha(ErrosDominio.ProdutoDuplicadoNaConsulta);
         }
 
-        var resolved = await _repository.ResolveActiveByIdsAsync(
-            command.ProdutoIds,
+        var resolvidos = await _repositorio.ResolverAtivosPorIdsAsync(
+            comando.ProdutoIds,
             cancellationToken).ConfigureAwait(false);
-        if (resolved.IsFailure)
+        if (resolvidos.EhFalha)
         {
-            return Result<ResolveProdutosDto>.Failure(resolved.Error);
+            return Resultado<ResolverProdutosDto>.Falha(resolvidos.Erro);
         }
 
-        return Result<ResolveProdutosDto>.Success(new ResolveProdutosDto(
-            resolved.Value!
+        return Resultado<ResolverProdutosDto>.Sucesso(new ResolverProdutosDto(
+            resolvidos.Valor!
                 .Select(produto => new ProdutoSnapshotDto(
                     produto.Id,
-                    produto.Codigo.Value,
-                    produto.Descricao.Value))
+                    produto.Codigo.Valor,
+                    produto.Descricao.Valor))
                 .ToArray()));
     }
 
-    public async Task<Result<ProdutoPageDto>> ListAsync(
-        ListProdutosQuery query,
+    public async Task<Resultado<ProdutoPageDto>> ListarAsync(
+        ListarProdutosQuery consulta,
         CancellationToken cancellationToken)
     {
-        if (query.Limit is < 1 or > MaxPageSize)
+        if (consulta.Limite is < 1 or > TamanhoMaximoPagina)
         {
-            return Result<ProdutoPageDto>.Failure(Errors.InvalidPageSize);
+            return Resultado<ProdutoPageDto>.Falha(ErrosDominio.TamanhoPaginaInvalido);
         }
 
-        var cursor = CursorCodec.Decode(query.Cursor);
-        if (cursor.IsFailure)
+        var cursor = CursorCodec.Decodificar(consulta.Cursor);
+        if (cursor.EhFalha)
         {
-            return Result<ProdutoPageDto>.Failure(cursor.Error);
+            return Resultado<ProdutoPageDto>.Falha(cursor.Erro);
         }
 
-        var listed = await _repository
-            .ListActiveAsync(cursor.Value, query.Limit + 1, cancellationToken)
+        var listados = await _repositorio
+            .ListarAtivosAsync(cursor.Valor, consulta.Limite + 1, cancellationToken)
             .ConfigureAwait(false);
-        if (listed.IsFailure)
+        if (listados.EhFalha)
         {
-            return Result<ProdutoPageDto>.Failure(listed.Error);
+            return Resultado<ProdutoPageDto>.Falha(listados.Erro);
         }
 
-        var hasMore = listed.Value!.Count > query.Limit;
-        var pageItems = listed.Value.Take(query.Limit).ToArray();
-        var nextCursor = hasMore && pageItems.Length > 0
-            ? CursorCodec.Encode(pageItems[^1].Codigo)
+        var possuiMais = listados.Valor!.Count > consulta.Limite;
+        var itensPagina = listados.Valor.Take(consulta.Limite).ToArray();
+        var proximoCursor = possuiMais && itensPagina.Length > 0
+            ? CursorCodec.Codificar(itensPagina[^1].Codigo)
             : null;
 
-        return Result<ProdutoPageDto>.Success(new ProdutoPageDto(
-            pageItems.Select(ToDto).ToArray(),
-            nextCursor,
-            hasMore));
+        return Resultado<ProdutoPageDto>.Sucesso(new ProdutoPageDto(
+            itensPagina.Select(ParaDto).ToArray(),
+            proximoCursor,
+            possuiMais));
     }
 
-    public async Task<Result<ProdutoDto>> UpdateAsync(
-        UpdateProdutoCommand command,
+    public async Task<Resultado<ProdutoDto>> AtualizarAsync(
+        AtualizarProdutoCommand comando,
         CancellationToken cancellationToken)
     {
-        if (command.Id == Guid.Empty)
+        if (comando.Id == Guid.Empty)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidProductId);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.IdProdutoInvalido);
         }
 
-        if (command.ExpectedVersion <= 0)
+        if (comando.VersaoEsperada <= 0)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidVersion);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.VersaoInvalida);
         }
 
-        var codigo = ProdutoCodigo.Create(command.Codigo);
-        if (codigo.IsFailure)
+        var codigo = ProdutoCodigo.Criar(comando.Codigo);
+        if (codigo.EhFalha)
         {
-            return Result<ProdutoDto>.Failure(codigo.Error);
+            return Resultado<ProdutoDto>.Falha(codigo.Erro);
         }
 
-        var descricao = ProdutoDescricao.Create(command.Descricao);
-        if (descricao.IsFailure)
+        var descricao = ProdutoDescricao.Criar(comando.Descricao);
+        if (descricao.EhFalha)
         {
-            return Result<ProdutoDto>.Failure(descricao.Error);
+            return Resultado<ProdutoDto>.Falha(descricao.Erro);
         }
 
-        var updated = await _repository.UpdateDetailsAsync(
-            command.Id,
-            codigo.Value!,
-            descricao.Value!,
-            command.ExpectedVersion,
+        var atualizado = await _repositorio.AtualizarDetalhesAsync(
+            comando.Id,
+            codigo.Valor!,
+            descricao.Valor!,
+            comando.VersaoEsperada,
             cancellationToken).ConfigureAwait(false);
 
-        return Map(updated);
+        return Mapear(atualizado);
     }
 
-    public async Task<Result<ProdutoDto>> UpdateSaldoAsync(
-        UpdateSaldoCommand command,
+    public async Task<Resultado<ProdutoDto>> AtualizarSaldoAsync(
+        AtualizarSaldoCommand comando,
         CancellationToken cancellationToken)
     {
-        if (command.Id == Guid.Empty)
+        if (comando.Id == Guid.Empty)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidProductId);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.IdProdutoInvalido);
         }
 
-        if (command.ExpectedVersion <= 0)
+        if (comando.VersaoEsperada <= 0)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidVersion);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.VersaoInvalida);
         }
 
-        if (command.Quantidade <= 0)
+        if (comando.Quantidade <= 0)
         {
-            return Result<ProdutoDto>.Failure(Errors.InvalidDebitQuantity);
+            return Resultado<ProdutoDto>.Falha(ErrosDominio.QuantidadeBaixaInvalida);
         }
 
-        var updated = await _repository.UpdateSaldoAsync(
-            command.Id,
-            command.ExpectedVersion,
-            command.Quantidade,
+        var atualizado = await _repositorio.AtualizarSaldoAsync(
+            comando.Id,
+            comando.VersaoEsperada,
+            comando.Quantidade,
             cancellationToken).ConfigureAwait(false);
 
-        return Map(updated);
+        return Mapear(atualizado);
     }
 
-    public Task<Result> DeleteAsync(DeleteProdutoCommand command, CancellationToken cancellationToken)
+    public Task<Resultado> ExcluirAsync(ExcluirProdutoCommand comando, CancellationToken cancellationToken)
     {
-        if (command.Id == Guid.Empty)
+        if (comando.Id == Guid.Empty)
         {
-            return Task.FromResult(Result.Failure(Errors.InvalidProductId));
+            return Task.FromResult(Resultado.Falha(ErrosDominio.IdProdutoInvalido));
         }
 
-        if (command.ExpectedVersion <= 0)
+        if (comando.VersaoEsperada <= 0)
         {
-            return Task.FromResult(Result.Failure(Errors.InvalidVersion));
+            return Task.FromResult(Resultado.Falha(ErrosDominio.VersaoInvalida));
         }
 
-        return _repository.SoftDeleteAsync(command.Id, command.ExpectedVersion, cancellationToken);
+        return _repositorio.ExcluirLogicamenteAsync(comando.Id, comando.VersaoEsperada, cancellationToken);
     }
 
-    private static Result<ProdutoDto> Map(Result<Produto> result) => result.IsSuccess
-        ? Result<ProdutoDto>.Success(ToDto(result.Value!))
-        : Result<ProdutoDto>.Failure(result.Error);
+    private static Resultado<ProdutoDto> Mapear(Resultado<Produto> resultado) => resultado.EhSucesso
+        ? Resultado<ProdutoDto>.Sucesso(ParaDto(resultado.Valor!))
+        : Resultado<ProdutoDto>.Falha(resultado.Erro);
 
-    private static ProdutoDto ToDto(Produto produto) => new(
+    private static ProdutoDto ParaDto(Produto produto) => new(
         produto.Id,
-        produto.Codigo.Value,
-        produto.Descricao.Value,
+        produto.Codigo.Valor,
+        produto.Descricao.Valor,
         produto.Saldo,
-        produto.Version,
-        produto.CreatedAt,
-        produto.UpdatedAt);
+        produto.Versao,
+        produto.CriadoEm,
+        produto.AtualizadoEm);
 }

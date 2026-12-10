@@ -3,44 +3,44 @@ using Npgsql;
 namespace Faturamento.Infrastructure.Persistence;
 
 /// <summary>
-/// Owns the process-wide Npgsql data source and its Neon-friendly connection pool.
-/// Construction performs no network I/O so liveness is independent from PostgreSQL.
+/// Gerencia a fonte de dados Npgsql do processo e seu pool de conexões compatível com o Neon.
+/// A construção não executa E/S de rede para manter a sonda de liveness independente do PostgreSQL.
 /// </summary>
 public sealed class DatabaseManager : IAsyncDisposable
 {
-    public const int MaximumPoolSize = 5;
+    public const int TamanhoMaximoPool = 5;
 
-    private const int HealthCheckTimeoutSeconds = 3;
-    private readonly NpgsqlDataSource _dataSource;
-    private int _disposed;
+    private const int TempoLimiteVerificacaoSaudeSegundos = 3;
+    private readonly NpgsqlDataSource _fonteDados;
+    private int _descartado;
 
-    private DatabaseManager(NpgsqlDataSource dataSource)
+    private DatabaseManager(NpgsqlDataSource fonteDados)
     {
-        _dataSource = dataSource;
+        _fonteDados = fonteDados;
     }
 
     /// <summary>
-    /// Exposes the singleton data source for integrations such as EF Core's UseNpgsql overload.
+    /// Expõe a fonte de dados singleton para integrações como a sobrecarga UseNpgsql do EF Core.
     /// </summary>
-    public NpgsqlDataSource DataSource
+    public NpgsqlDataSource FonteDados
     {
         get
         {
-            ThrowIfDisposed();
-            return _dataSource;
+            GarantirNaoDescartado();
+            return _fonteDados;
         }
     }
 
-    public static DatabaseManager Create(string connectionString)
+    public static DatabaseManager Criar(string stringConexao)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stringConexao);
 
-        var connectionStringBuilder = new NpgsqlConnectionStringBuilder(connectionString)
+        var construtorStringConexao = new NpgsqlConnectionStringBuilder(stringConexao)
         {
             ApplicationName = "faturamento-service",
             Pooling = true,
             MinPoolSize = 0,
-            MaxPoolSize = MaximumPoolSize,
+            MaxPoolSize = TamanhoMaximoPool,
             Timeout = 5,
             CommandTimeout = 5,
             CancellationTimeout = -1,
@@ -54,73 +54,73 @@ public sealed class DatabaseManager : IAsyncDisposable
             LogParameters = false,
         };
 
-        var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionStringBuilder.ConnectionString);
-        return new DatabaseManager(dataSourceBuilder.Build());
+        var construtorFonteDados = new NpgsqlDataSourceBuilder(construtorStringConexao.ConnectionString);
+        return new DatabaseManager(construtorFonteDados.Build());
     }
 
-    public static Task<DatabaseManager> CreateAsync(
-        string connectionString,
+    public static Task<DatabaseManager> CriarAsync(
+        string stringConexao,
         CancellationToken cancellationToken = default) =>
-        Task.FromResult(Create(connectionString));
+        Task.FromResult(Criar(stringConexao));
 
     /// <summary>
-    /// Borrows a connection from the pool. The caller must dispose it to return it to the pool.
+    /// Obtém uma conexão do pool. O chamador deve descartá-la para devolvê-la ao pool.
     /// </summary>
-    public async ValueTask<NpgsqlConnection> OpenConnectionAsync(
+    public async ValueTask<NpgsqlConnection> AbrirConexaoAsync(
         CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        return await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        GarantirNaoDescartado();
+        return await _fonteDados.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Waits for PostgreSQL to accept a simple query.
+    /// Aguarda o PostgreSQL aceitar uma consulta simples.
     /// </summary>
-    public async Task WaitUntilReadyAsync(CancellationToken cancellationToken = default)
+    public async Task AguardarProntidaoAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(HealthCheckTimeoutSeconds));
+        GarantirNaoDescartado();
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteVerificacaoSaudeSegundos));
 
         try
         {
-            await using var command = _dataSource.CreateCommand("SELECT 1;");
-            command.CommandTimeout = HealthCheckTimeoutSeconds;
-            var result = await command.ExecuteScalarAsync(timeout.Token).ConfigureAwait(false);
-            if (Convert.ToInt32(result) != 1)
+            await using var comando = _fonteDados.CreateCommand("SELECT 1;");
+            comando.CommandTimeout = TempoLimiteVerificacaoSaudeSegundos;
+            var resultado = await comando.ExecuteScalarAsync(tempoLimite.Token).ConfigureAwait(false);
+            if (Convert.ToInt32(resultado) != 1)
             {
                 throw new InvalidOperationException(
-                    "PostgreSQL returned an unexpected readiness result.");
+                    "O PostgreSQL retornou um resultado inesperado na verificação de prontidão.");
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException("PostgreSQL readiness check timed out.");
+            throw new TimeoutException("A verificação de prontidão do PostgreSQL excedeu o tempo limite.");
         }
     }
 
     /// <summary>
-    /// Executes a bounded liveness query. Caller cancellation is propagated.
+    /// Executa uma consulta limitada de disponibilidade. O cancelamento do chamador é propagado.
     /// </summary>
-    public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> EstaSaudavelAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
+        GarantirNaoDescartado();
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(HealthCheckTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteVerificacaoSaudeSegundos));
 
         try
         {
-            await using var command = _dataSource.CreateCommand("SELECT 1;");
-            command.CommandTimeout = HealthCheckTimeoutSeconds;
-            var result = await command.ExecuteScalarAsync(timeout.Token).ConfigureAwait(false);
-            return Convert.ToInt32(result) == 1;
+            await using var comando = _fonteDados.CreateCommand("SELECT 1;");
+            comando.CommandTimeout = TempoLimiteVerificacaoSaudeSegundos;
+            var resultado = await comando.ExecuteScalarAsync(tempoLimite.Token).ConfigureAwait(false);
+            return Convert.ToInt32(resultado) == 1;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }
-        catch (Exception exception) when (exception is NpgsqlException or TimeoutException)
+        catch (Exception excecao) when (excecao is NpgsqlException or TimeoutException)
         {
             return false;
         }
@@ -128,16 +128,16 @@ public sealed class DatabaseManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (Interlocked.Exchange(ref _descartado, 1) != 0)
         {
             return;
         }
 
-        await _dataSource.DisposeAsync().ConfigureAwait(false);
+        await _fonteDados.DisposeAsync().ConfigureAwait(false);
     }
 
-    private void ThrowIfDisposed()
+    private void GarantirNaoDescartado()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _descartado) != 0, this);
     }
 }

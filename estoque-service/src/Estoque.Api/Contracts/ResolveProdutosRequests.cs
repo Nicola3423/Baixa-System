@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Estoque.Api.Contracts;
 
-public sealed record ResolveProdutosRequest
+public sealed record ResolverProdutosRequest
 {
     [Required]
     [MinLength(1)]

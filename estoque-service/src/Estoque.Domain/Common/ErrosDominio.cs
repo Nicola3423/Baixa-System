@@ -1,139 +1,139 @@
 namespace Estoque.Domain.Common;
 
-public static class Errors
+public static class ErrosDominio
 {
-    public static readonly Error InvalidProductId = new(
+    public static readonly Erro IdProdutoInvalido = new(
         "produto.invalid_id",
         "O identificador do produto deve ser um UUID válido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidProductCode = new(
+    public static readonly Erro CodigoProdutoInvalido = new(
         "produto.invalid_code",
         "O código do produto é obrigatório e deve possuir no máximo 64 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidProductDescription = new(
+    public static readonly Erro DescricaoProdutoInvalida = new(
         "produto.invalid_description",
         "A descrição do produto é obrigatória e deve possuir no máximo 255 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidStock = new(
+    public static readonly Erro SaldoInvalido = new(
         "produto.invalid_stock",
         "O saldo do produto não pode ser negativo.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidVersion = new(
+    public static readonly Erro VersaoInvalida = new(
         "produto.invalid_version",
         "A versão esperada deve ser maior que zero.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidDebitQuantity = new(
+    public static readonly Erro QuantidadeBaixaInvalida = new(
         "produto.invalid_debit_quantity",
         "A quantidade da baixa deve ser maior que zero.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidOperationId = new(
+    public static readonly Erro IdOperacaoInvalido = new(
         "estoque.baixa.invalid_operation_id",
         "O identificador da operação deve ser um UUID válido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error EmptyDebitItems = new(
+    public static readonly Erro ItensBaixaVazios = new(
         "estoque.baixa.empty_items",
         "A baixa deve possuir ao menos um item.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidIdempotencyKey = new(
+    public static readonly Erro ChaveIdempotenciaInvalida = new(
         "idempotency.invalid_key",
         "O header Idempotency-Key é obrigatório e deve possuir no máximo 255 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error IdempotencyConflict = new(
+    public static readonly Erro ConflitoIdempotencia = new(
         "idempotency.payload_conflict",
         "A Idempotency-Key informada já foi utilizada com outra requisição.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error IdempotencyInProgress = new(
+    public static readonly Erro IdempotenciaEmAndamento = new(
         "idempotency.in_progress",
         "Uma requisição com esta Idempotency-Key ainda está em processamento.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InvalidDeletionDate = new(
+    public static readonly Erro DataExclusaoInvalida = new(
         "produto.invalid_deletion_date",
         "A data de exclusão não pode ser anterior à criação do produto.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error ProductNotFound = new(
+    public static readonly Erro ProdutoNaoEncontrado = new(
         "produto.not_found",
         "Produto não encontrado.",
-        ErrorType.NotFound);
+        TipoErro.NaoEncontrado);
 
-    public static readonly Error EmptyProductLookup = new(
+    public static readonly Erro ConsultaProdutosVazia = new(
         "produto.lookup.empty",
         "Informe ao menos um produto para consulta.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error TooManyProductsInLookup = new(
+    public static readonly Erro LimiteConsultaProdutosExcedido = new(
         "produto.lookup.too_many",
         "A consulta aceita no máximo 100 produtos.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error DuplicateProductInLookup = new(
+    public static readonly Erro ProdutoDuplicadoNaConsulta = new(
         "produto.lookup.duplicate",
         "Cada produto pode aparecer apenas uma vez na consulta.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error ProductLookupIncomplete = new(
+    public static readonly Erro ConsultaProdutosIncompleta = new(
         "produto.lookup.not_found",
         "Um ou mais produtos não existem ou foram excluídos.",
-        ErrorType.NotFound);
+        TipoErro.NaoEncontrado);
 
-    public static readonly Error DuplicateProductCode = new(
+    public static readonly Erro CodigoProdutoDuplicado = new(
         "produto.duplicate_code",
         "Já existe um produto ativo com o código informado.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error VersionConflict = new(
+    public static readonly Erro ConflitoVersao = new(
         "produto.version_conflict",
         "O produto foi alterado por outra operação. Recarregue os dados e tente novamente.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error ConcurrentChange = new(
+    public static readonly Erro AlteracaoConcorrente = new(
         "produto.concurrent_change",
         "O produto foi alterado simultaneamente. Tente novamente.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InsufficientStock = new(
+    public static readonly Erro SaldoInsuficiente = new(
         "produto.insufficient_stock",
         "Saldo insuficiente para realizar a baixa.",
-        ErrorType.InsufficientStock);
+        TipoErro.SaldoInsuficiente);
 
-    public static readonly Error InvalidCursor = new(
+    public static readonly Erro CursorInvalido = new(
         "pagination.invalid_cursor",
         "O cursor de paginação é inválido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidPageSize = new(
+    public static readonly Erro TamanhoPaginaInvalido = new(
         "pagination.invalid_limit",
         "O limite deve estar entre 1 e 100.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error DatabaseUnavailable = new(
+    public static readonly Erro BancoIndisponivel = new(
         "database.unavailable",
         "O banco de dados está temporariamente indisponível.",
-        ErrorType.DependencyUnavailable);
+        TipoErro.DependenciaIndisponivel);
 
-    public static readonly Error DatabaseTimeout = new(
+    public static readonly Erro TempoLimiteBanco = new(
         "database.timeout",
         "A operação no banco de dados excedeu o tempo limite.",
-        ErrorType.DependencyTimeout);
+        TipoErro.TempoLimiteDependencia);
 
-    public static readonly Error RequestCancelled = new(
+    public static readonly Erro RequisicaoCancelada = new(
         "request.cancelled",
         "A operação foi cancelada pelo cliente.",
-        ErrorType.Cancelled);
+        TipoErro.Cancelado);
 
-    public static readonly Error PersistenceInvariantViolation = new(
+    public static readonly Erro ViolacaoInvariantePersistencia = new(
         "database.invalid_data",
         "O banco de dados retornou dados incompatíveis com o domínio.",
-        ErrorType.Unexpected);
+        TipoErro.Inesperado);
 }

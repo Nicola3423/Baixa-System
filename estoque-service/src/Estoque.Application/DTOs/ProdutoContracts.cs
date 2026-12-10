@@ -1,52 +1,58 @@
+using System.Text.Json.Serialization;
+
 namespace Estoque.Application.DTOs;
 
-public sealed record CreateProdutoCommand(string? Codigo, string? Descricao, int Saldo);
+public sealed record CriarProdutoCommand(string? Codigo, string? Descricao, int Saldo);
 
-public sealed record UpdateProdutoCommand(
+public sealed record AtualizarProdutoCommand(
     Guid Id,
     string? Codigo,
     string? Descricao,
-    long ExpectedVersion);
+    long VersaoEsperada);
 
-public sealed record UpdateSaldoCommand(Guid Id, int Quantidade, long ExpectedVersion);
+public sealed record AtualizarSaldoCommand(Guid Id, int Quantidade, long VersaoEsperada);
 
-public sealed record DeleteProdutoCommand(Guid Id, long ExpectedVersion);
+public sealed record ExcluirProdutoCommand(Guid Id, long VersaoEsperada);
 
-public sealed record ListProdutosQuery(string? Cursor, int Limit = 20);
+public sealed record ListarProdutosQuery(string? Cursor, int Limite = 20);
 
 public sealed record ProdutoDto(
     Guid Id,
     string Codigo,
     string Descricao,
     int Saldo,
-    long Version,
-    DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    [property: JsonPropertyName("version")] long Versao,
+    [property: JsonPropertyName("createdAt")] DateTimeOffset CriadoEm,
+    [property: JsonPropertyName("updatedAt")] DateTimeOffset AtualizadoEm);
 
 public sealed record ProdutoPageDto(
-    IReadOnlyList<ProdutoDto> Items,
-    string? NextCursor,
-    bool HasMore);
+    [property: JsonPropertyName("items")] IReadOnlyList<ProdutoDto> Itens,
+    [property: JsonPropertyName("nextCursor")] string? ProximoCursor,
+    [property: JsonPropertyName("hasMore")] bool PossuiMais);
 
-public sealed record ResolveProdutosCommand(IReadOnlyList<Guid>? ProdutoIds);
+public sealed record ResolverProdutosCommand(IReadOnlyList<Guid>? ProdutoIds);
 
 public sealed record ProdutoSnapshotDto(
     Guid Id,
     string Codigo,
     string Descricao);
 
-public sealed record ResolveProdutosDto(IReadOnlyList<ProdutoSnapshotDto> Items);
+public sealed record ResolverProdutosDto(
+    [property: JsonPropertyName("items")] IReadOnlyList<ProdutoSnapshotDto> Itens);
 
 public sealed record BaixaEstoqueItemCommand(Guid ProdutoId, int Quantidade);
 
 public sealed record BaixaEstoqueCommand(
     Guid OperacaoId,
-    string? IdempotencyKey,
+    string? ChaveIdempotencia,
     IReadOnlyList<BaixaEstoqueItemCommand>? Itens);
 
-public sealed record BaixaEstoqueItemDto(Guid ProdutoId, int Saldo, long Version);
+public sealed record BaixaEstoqueItemDto(
+    Guid ProdutoId,
+    int Saldo,
+    [property: JsonPropertyName("version")] long Versao);
 
 public sealed record BaixaEstoqueDto(
     Guid OperacaoId,
-    bool Replayed,
+    [property: JsonPropertyName("replayed")] bool Reexecutado,
     IReadOnlyList<BaixaEstoqueItemDto> Itens);

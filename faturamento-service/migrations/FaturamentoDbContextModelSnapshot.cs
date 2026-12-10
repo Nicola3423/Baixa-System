@@ -25,29 +25,35 @@ namespace Faturamento.Migrations
             modelBuilder.HasSequence("notas_fiscais_numero_seq")
                 .HasMin(1L);
 
-            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.IdempotencyRecord", b =>
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ChaveIdempotenciaRegistro", b =>
                 {
-                    b.Property<string>("Scope")
+                    b.Property<string>("Escopo")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("scope");
 
-                    b.Property<string>("IdempotencyKey")
+                    b.Property<string>("ChaveIdempotencia")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
                         .HasColumnName("idempotency_key");
 
-                    b.Property<DateTimeOffset>("ExpiresAt")
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset?>("BloqueadoAte")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("locked_until");
+
+                    b.Property<DateTimeOffset>("ExpiraEm")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expires_at")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP + INTERVAL '24 hours'");
 
-                    b.Property<DateTimeOffset?>("LockedUntil")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("locked_until");
-
-                    b.Property<Guid?>("ResourceId")
+                    b.Property<Guid?>("RecursoId")
                         .HasColumnType("uuid")
                         .HasColumnName("resource_id");
 
@@ -59,23 +65,17 @@ namespace Faturamento.Migrations
                         .HasDefaultValue("PROCESSING")
                         .HasColumnName("status");
 
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at")
-                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                    b.HasKey("Scope", "IdempotencyKey")
+                    b.HasKey("Escopo", "ChaveIdempotencia")
                         .HasName("idempotency_keys_pkey");
 
-                    b.HasIndex("ExpiresAt")
-                        .HasDatabaseName("idx_idempotency_keys_expires_at");
-
-                    b.HasIndex("LockedUntil")
+                    b.HasIndex("BloqueadoAte")
                         .HasDatabaseName("idx_idempotency_keys_processing_locked_until")
                         .HasFilter("status = 'PROCESSING'");
 
-                    b.HasIndex("Scope", "ResourceId")
+                    b.HasIndex("ExpiraEm")
+                        .HasDatabaseName("idx_idempotency_keys_expires_at");
+
+                    b.HasIndex("Escopo", "RecursoId")
                         .IsUnique()
                         .HasDatabaseName("ux_idempotency_keys_processing_resource")
                         .HasFilter("status = 'PROCESSING' AND resource_id IS NOT NULL");
@@ -83,7 +83,7 @@ namespace Faturamento.Migrations
                     b.ToTable("idempotency_keys", (string)null);
                 });
 
-            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRecord", b =>
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRegistro", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
@@ -91,7 +91,7 @@ namespace Faturamento.Migrations
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
 
-                    b.Property<DateTimeOffset>("CreatedAt")
+                    b.Property<DateTimeOffset>("CriadoEm")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at")
@@ -133,7 +133,7 @@ namespace Faturamento.Migrations
                     b.ToTable("itens_nota_fiscal", (string)null);
                 });
 
-            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.NotaFiscalRecord", b =>
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.NotaFiscalRegistro", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
@@ -141,13 +141,19 @@ namespace Faturamento.Migrations
                         .HasColumnName("id")
                         .HasDefaultValueSql("gen_random_uuid()");
 
-                    b.Property<DateTimeOffset>("CreatedAt")
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
-                    b.Property<DateTimeOffset?>("FechadaAt")
+                    b.Property<DateTimeOffset?>("FechadaEm")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("fechada_at");
 
@@ -165,12 +171,6 @@ namespace Faturamento.Migrations
                         .HasDefaultValue("ABERTA")
                         .HasColumnName("status");
 
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("updated_at")
-                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
                     b.HasKey("Id")
                         .HasName("notas_fiscais_pkey");
 
@@ -184,9 +184,9 @@ namespace Faturamento.Migrations
                     b.ToTable("notas_fiscais", (string)null);
                 });
 
-            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRecord", b =>
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRegistro", b =>
                 {
-                    b.HasOne("Faturamento.Infrastructure.Persistence.NotaFiscalRecord", "NotaFiscal")
+                    b.HasOne("Faturamento.Infrastructure.Persistence.NotaFiscalRegistro", "NotaFiscal")
                         .WithMany("Itens")
                         .HasForeignKey("NotaFiscalId")
                         .OnDelete(DeleteBehavior.Restrict)
@@ -195,7 +195,7 @@ namespace Faturamento.Migrations
                     b.Navigation("NotaFiscal");
                 });
 
-            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.NotaFiscalRecord", b =>
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.NotaFiscalRegistro", b =>
                 {
                     b.Navigation("Itens");
                 });

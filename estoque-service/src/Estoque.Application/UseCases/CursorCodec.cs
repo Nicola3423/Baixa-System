@@ -6,53 +6,53 @@ namespace Estoque.Application.UseCases;
 
 public static class CursorCodec
 {
-    private const string Prefix = "v1:";
-    private const int MaxEncodedLength = 512;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private const string Prefixo = "v1:";
+    private const int TamanhoMaximoCodificado = 512;
+    private static readonly UTF8Encoding Utf8Estrito = new(false, true);
 
-    public static string Encode(ProdutoCodigo codigo)
+    public static string Codificar(ProdutoCodigo codigo)
     {
-        var bytes = Encoding.UTF8.GetBytes(Prefix + codigo.Value);
+        var bytes = Encoding.UTF8.GetBytes(Prefixo + codigo.Valor);
         return Convert.ToBase64String(bytes)
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
     }
 
-    public static Result<ProdutoCodigo?> Decode(string? cursor)
+    public static Resultado<ProdutoCodigo?> Decodificar(string? cursor)
     {
         if (string.IsNullOrWhiteSpace(cursor))
         {
-            return Result<ProdutoCodigo?>.Success(null);
+            return Resultado<ProdutoCodigo?>.Sucesso(null);
         }
 
-        if (cursor.Length > MaxEncodedLength)
+        if (cursor.Length > TamanhoMaximoCodificado)
         {
-            return Result<ProdutoCodigo?>.Failure(Errors.InvalidCursor);
+            return Resultado<ProdutoCodigo?>.Falha(ErrosDominio.CursorInvalido);
         }
 
         try
         {
             var base64 = cursor.Replace('-', '+').Replace('_', '/');
             base64 = base64.PadRight(base64.Length + ((4 - (base64.Length % 4)) % 4), '=');
-            var decoded = StrictUtf8.GetString(Convert.FromBase64String(base64));
-            if (!decoded.StartsWith(Prefix, StringComparison.Ordinal))
+            var decodificado = Utf8Estrito.GetString(Convert.FromBase64String(base64));
+            if (!decodificado.StartsWith(Prefixo, StringComparison.Ordinal))
             {
-                return Result<ProdutoCodigo?>.Failure(Errors.InvalidCursor);
+                return Resultado<ProdutoCodigo?>.Falha(ErrosDominio.CursorInvalido);
             }
 
-            var codigo = ProdutoCodigo.Create(decoded[Prefix.Length..]);
-            return codigo.IsFailure
-                ? Result<ProdutoCodigo?>.Failure(Errors.InvalidCursor)
-                : Result<ProdutoCodigo?>.Success(codigo.Value);
+            var codigo = ProdutoCodigo.Criar(decodificado[Prefixo.Length..]);
+            return codigo.EhFalha
+                ? Resultado<ProdutoCodigo?>.Falha(ErrosDominio.CursorInvalido)
+                : Resultado<ProdutoCodigo?>.Sucesso(codigo.Valor);
         }
         catch (FormatException)
         {
-            return Result<ProdutoCodigo?>.Failure(Errors.InvalidCursor);
+            return Resultado<ProdutoCodigo?>.Falha(ErrosDominio.CursorInvalido);
         }
         catch (DecoderFallbackException)
         {
-            return Result<ProdutoCodigo?>.Failure(Errors.InvalidCursor);
+            return Resultado<ProdutoCodigo?>.Falha(ErrosDominio.CursorInvalido);
         }
     }
 }

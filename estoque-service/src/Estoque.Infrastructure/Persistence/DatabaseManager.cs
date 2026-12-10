@@ -3,48 +3,48 @@ using Npgsql;
 namespace Estoque.Infrastructure.Persistence;
 
 /// <summary>
-/// Owns the singleton Npgsql data source and its Neon-friendly connection pool.
-/// Construction performs no network I/O, keeping liveness independent from PostgreSQL.
+/// Gerencia o NpgsqlDataSource singleton e seu pool compatível com Neon.
+/// A construção não executa I/O de rede, mantendo o liveness independente do PostgreSQL.
 /// </summary>
 public sealed class DatabaseManager : IAsyncDisposable
 {
-    public const int MaximumPoolSize = 5;
+    public const int TamanhoMaximoPool = 5;
 
-    private const int HealthCheckTimeoutSeconds = 3;
-    private readonly NpgsqlDataSource _dataSource;
-    private int _disposed;
+    private const int TempoLimiteSaudeSegundos = 3;
+    private readonly NpgsqlDataSource _fonteDados;
+    private int _descartado;
 
-    private DatabaseManager(NpgsqlDataSource dataSource)
+    private DatabaseManager(NpgsqlDataSource fonteDados)
     {
-        _dataSource = dataSource;
+        _fonteDados = fonteDados;
     }
 
     /// <summary>
-    /// Exposes the process-wide data source to EF Core without creating a second pool.
+    /// Expõe a fonte de dados do processo ao EF Core sem criar um segundo pool.
     /// </summary>
-    public NpgsqlDataSource DataSource
+    public NpgsqlDataSource FonteDados
     {
         get
         {
-            ThrowIfDisposed();
-            return _dataSource;
+            GarantirNaoDescartado();
+            return _fonteDados;
         }
     }
 
-    public static DatabaseManager Create(string connectionString)
+    public static DatabaseManager Criar(string stringConexao)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stringConexao);
 
-        var settings = new NpgsqlConnectionStringBuilder(connectionString)
+        var configuracao = new NpgsqlConnectionStringBuilder(stringConexao)
         {
             ApplicationName = "estoque-service",
             Pooling = true,
             MinPoolSize = 0,
-            MaxPoolSize = MaximumPoolSize,
+            MaxPoolSize = TamanhoMaximoPool,
             Timeout = 5,
             CommandTimeout = 5,
-            // The linked 5-second token remains the wall-clock deadline; do not
-            // wait an additional two seconds for a cancellation acknowledgement.
+            // O token vinculado de 5 segundos segue como prazo limite; não espera
+            // dois segundos extras pela confirmação de cancelamento.
             CancellationTimeout = -1,
             ConnectionIdleLifetime = 60,
             ConnectionPruningInterval = 10,
@@ -56,36 +56,36 @@ public sealed class DatabaseManager : IAsyncDisposable
             LogParameters = false,
         };
 
-        var builder = new NpgsqlDataSourceBuilder(settings.ConnectionString);
-        return new DatabaseManager(builder.Build());
+        var construtor = new NpgsqlDataSourceBuilder(configuracao.ConnectionString);
+        return new DatabaseManager(construtor.Build());
     }
 
-    public async ValueTask<NpgsqlConnection> OpenConnectionAsync(
+    public async ValueTask<NpgsqlConnection> AbrirConexaoAsync(
         CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        return await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        GarantirNaoDescartado();
+        return await _fonteDados.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
+    public async Task<bool> EstaSaudavelAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
+        GarantirNaoDescartado();
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(HealthCheckTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteSaudeSegundos));
 
         try
         {
-            await using var command = _dataSource.CreateCommand("SELECT 1;");
-            command.CommandTimeout = HealthCheckTimeoutSeconds;
-            var result = await command.ExecuteScalarAsync(timeout.Token).ConfigureAwait(false);
-            return Convert.ToInt32(result) == 1;
+            await using var comando = _fonteDados.CreateCommand("SELECT 1;");
+            comando.CommandTimeout = TempoLimiteSaudeSegundos;
+            var resultado = await comando.ExecuteScalarAsync(tempoLimite.Token).ConfigureAwait(false);
+            return Convert.ToInt32(resultado) == 1;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }
-        catch (Exception exception) when (exception is NpgsqlException or TimeoutException)
+        catch (Exception excecao) when (excecao is NpgsqlException or TimeoutException)
         {
             return false;
         }
@@ -93,16 +93,16 @@ public sealed class DatabaseManager : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (Interlocked.Exchange(ref _descartado, 1) != 0)
         {
             return;
         }
 
-        await _dataSource.DisposeAsync().ConfigureAwait(false);
+        await _fonteDados.DisposeAsync().ConfigureAwait(false);
     }
 
-    private void ThrowIfDisposed()
+    private void GarantirNaoDescartado()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _descartado) != 0, this);
     }
 }

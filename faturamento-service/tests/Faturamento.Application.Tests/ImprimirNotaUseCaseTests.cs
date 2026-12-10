@@ -9,308 +9,308 @@ namespace Faturamento.Application.Tests;
 
 public sealed class ImprimirNotaUseCaseTests
 {
-    private static readonly DateTimeOffset Now =
+    private static readonly DateTimeOffset Agora =
         new(2026, 8, 14, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task Execute_RejectsMissingKeyBeforeClaim()
+    public async Task Executar_RejeitaChaveAusenteAntesDaReserva()
     {
-        var repository = new FakeRepository();
-        var stock = new FakeEstoqueClient();
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var repositorio = new RepositorioImpressaoFake();
+        var estoque = new EstoqueClientFake();
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
+        var resultado = await casoUso.ExecutarAsync(
             Guid.NewGuid(),
             " ",
             "corr-1",
             null,
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.RequiredIdempotencyKey, result.Error);
-        Assert.Equal(0, repository.ClaimCalls);
-        Assert.Equal(0, stock.Calls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.ChaveIdempotenciaObrigatoria, resultado.Erro);
+        Assert.Equal(0, repositorio.ChamadasReservar);
+        Assert.Equal(0, estoque.Chamadas);
     }
 
     [Fact]
-    public async Task Execute_ReplaysCompletedClaimWithoutCallingStock()
+    public async Task Executar_ReexecutaReservaConcluidaSemChamarEstoque()
     {
-        var closed = Invoice(StatusNF.Fechada);
-        var repository = new FakeRepository
+        var fechada = CriarNota(StatusNF.Fechada);
+        var repositorio = new RepositorioImpressaoFake
         {
-            ClaimResult = Result<ImpressaoClaim>.Success(
-                new ImpressaoClaim(closed, Replayed: true)),
+            ResultadoReserva = Resultado<ImpressaoReserva>.Sucesso(
+                new ImpressaoReserva(fechada, Reexecutado: true)),
         };
-        var stock = new FakeEstoqueClient();
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var estoque = new EstoqueClientFake();
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
-            closed.Id,
+        var resultado = await casoUso.ExecutarAsync(
+            fechada.Id,
             "key-1",
             "corr-1",
             "Bearer token",
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.True(result.Value!.Replayed);
-        Assert.Equal(StatusNF.Fechada, result.Value.Status);
-        Assert.Equal(0, stock.Calls);
-        Assert.Equal(0, repository.CompleteCalls);
+        Assert.True(resultado.EhSucesso);
+        Assert.True(resultado.Valor!.Reexecutado);
+        Assert.Equal(StatusNF.Fechada, resultado.Valor.Status);
+        Assert.Equal(0, estoque.Chamadas);
+        Assert.Equal(0, repositorio.ChamadasConcluir);
     }
 
     [Fact]
-    public async Task Execute_AggregatesProductsAndPropagatesCallContext()
+    public async Task Executar_AgregaProdutosEPropagaContextoDaChamada()
     {
-        var productId = Guid.NewGuid();
-        var open = Invoice(StatusNF.Aberta, productId, 2, 3);
-        var closed = Close(open);
-        var repository = new FakeRepository
+        var produtoId = Guid.NewGuid();
+        var aberta = CriarNota(StatusNF.Aberta, produtoId, 2, 3);
+        var fechada = Fechar(aberta);
+        var repositorio = new RepositorioImpressaoFake
         {
-            ClaimResult = Result<ImpressaoClaim>.Success(
-                new ImpressaoClaim(open, Replayed: false)),
-            CompleteResult = Result<NotaFiscal>.Success(closed),
+            ResultadoReserva = Resultado<ImpressaoReserva>.Sucesso(
+                new ImpressaoReserva(aberta, Reexecutado: false)),
+            ResultadoConclusao = Resultado<NotaFiscal>.Sucesso(fechada),
         };
-        var stock = new FakeEstoqueClient();
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var estoque = new EstoqueClientFake();
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
-            open.Id,
+        var resultado = await casoUso.ExecutarAsync(
+            aberta.Id,
             " key-1 ",
             "corr-123",
             "Bearer service-token",
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.False(result.Value!.Replayed);
-        Assert.Equal(StatusNF.Fechada, result.Value.Status);
-        Assert.Equal(1, stock.Calls);
-        Assert.Equal("corr-123", stock.LastCorrelationId);
-        Assert.Equal("Bearer service-token", stock.LastAuthorization);
+        Assert.True(resultado.EhSucesso);
+        Assert.False(resultado.Valor!.Reexecutado);
+        Assert.Equal(StatusNF.Fechada, resultado.Valor.Status);
+        Assert.Equal(1, estoque.Chamadas);
+        Assert.Equal("corr-123", estoque.UltimoCorrelationId);
+        Assert.Equal("Bearer service-token", estoque.UltimaAutorizacao);
         Assert.Equal(
-            ImprimirNotaUseCase.CreateDownstreamIdempotencyKey(open.Id),
-            stock.LastRequest!.IdempotencyKey);
-        var item = Assert.Single(stock.LastRequest.Itens);
-        Assert.Equal(productId, item.ProdutoId);
+            ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(aberta.Id),
+            estoque.UltimaRequisicao!.ChaveIdempotencia);
+        var item = Assert.Single(estoque.UltimaRequisicao.Itens);
+        Assert.Equal(produtoId, item.ProdutoId);
         Assert.Equal(5, item.Quantidade);
-        Assert.Equal("key-1", repository.LastKey);
-        Assert.Equal(64, repository.LastHash!.Length);
-        Assert.Equal(1, repository.CompleteCalls);
-        Assert.Equal(0, repository.FailCalls);
+        Assert.Equal("key-1", repositorio.UltimaChave);
+        Assert.Equal(64, repositorio.UltimoHash!.Length);
+        Assert.Equal(1, repositorio.ChamadasConcluir);
+        Assert.Equal(0, repositorio.ChamadasFalha);
     }
 
-    public static TheoryData<Error> AmbiguousStockErrors => new()
+    public static TheoryData<Erro> ErrosAmbiguosEstoque => new()
     {
-        Errors.StockTimeout,
-        Errors.StockUnavailable,
-        Errors.RequestCancelled,
+        ErrosDominio.TempoLimiteEstoque,
+        ErrosDominio.EstoqueIndisponivel,
+        ErrosDominio.RequisicaoCancelada,
     };
 
-    public static TheoryData<Error> ConfirmedStockErrors => new()
+    public static TheoryData<Erro> ErrosConfirmadosEstoque => new()
     {
-        Errors.InsufficientStock,
-        Errors.InvalidItemQuantity,
+        ErrosDominio.SaldoInsuficiente,
+        ErrosDominio.QuantidadeItemInvalida,
     };
 
     [Theory]
-    [MemberData(nameof(AmbiguousStockErrors))]
-    public async Task Execute_MakesClaimRetryableWhenStockOutcomeIsAmbiguous(Error stockError)
+    [MemberData(nameof(ErrosAmbiguosEstoque))]
+    public async Task Executar_LiberaReservaParaRetentativaQuandoResultadoDoEstoqueEhAmbiguo(Erro erroEstoque)
     {
-        var open = Invoice(StatusNF.Aberta);
-        var repository = new FakeRepository
+        var aberta = CriarNota(StatusNF.Aberta);
+        var repositorio = new RepositorioImpressaoFake
         {
-            ClaimResult = Result<ImpressaoClaim>.Success(
-                new ImpressaoClaim(open, Replayed: false)),
+            ResultadoReserva = Resultado<ImpressaoReserva>.Sucesso(
+                new ImpressaoReserva(aberta, Reexecutado: false)),
         };
-        var stock = new FakeEstoqueClient
+        var estoque = new EstoqueClientFake
         {
-            Result = Result.Failure(stockError),
+            ResultadoBaixa = Resultado.Falha(erroEstoque),
         };
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
-            open.Id,
+        var resultado = await casoUso.ExecutarAsync(
+            aberta.Id,
             "key-1",
             "corr-1",
             null,
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(stockError, result.Error);
-        Assert.Equal(1, repository.MakeRetryableCalls);
-        Assert.Equal(0, repository.FailCalls);
-        Assert.Equal(0, repository.CompleteCalls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(erroEstoque, resultado.Erro);
+        Assert.Equal(1, repositorio.ChamadasLiberarRetentativa);
+        Assert.Equal(0, repositorio.ChamadasFalha);
+        Assert.Equal(0, repositorio.ChamadasConcluir);
     }
 
     [Theory]
-    [MemberData(nameof(ConfirmedStockErrors))]
-    public async Task Execute_MarksClaimFailedWhenStockRejectionIsConfirmed(Error stockError)
+    [MemberData(nameof(ErrosConfirmadosEstoque))]
+    public async Task Executar_MarcaReservaComoFalhaQuandoRejeicaoDoEstoqueEhConfirmada(Erro erroEstoque)
     {
-        var open = Invoice(StatusNF.Aberta);
-        var repository = new FakeRepository
+        var aberta = CriarNota(StatusNF.Aberta);
+        var repositorio = new RepositorioImpressaoFake
         {
-            ClaimResult = Result<ImpressaoClaim>.Success(
-                new ImpressaoClaim(open, Replayed: false)),
+            ResultadoReserva = Resultado<ImpressaoReserva>.Sucesso(
+                new ImpressaoReserva(aberta, Reexecutado: false)),
         };
-        var stock = new FakeEstoqueClient
+        var estoque = new EstoqueClientFake
         {
-            Result = Result.Failure(stockError),
+            ResultadoBaixa = Resultado.Falha(erroEstoque),
         };
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
-            open.Id,
+        var resultado = await casoUso.ExecutarAsync(
+            aberta.Id,
             "key-1",
             "corr-1",
             null,
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(stockError, result.Error);
-        Assert.Equal(1, repository.FailCalls);
-        Assert.Equal(stockError, repository.LastFailureReason);
-        Assert.Equal(0, repository.MakeRetryableCalls);
-        Assert.Equal(0, repository.CompleteCalls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(erroEstoque, resultado.Erro);
+        Assert.Equal(1, repositorio.ChamadasFalha);
+        Assert.Equal(erroEstoque, repositorio.UltimoMotivoFalha);
+        Assert.Equal(0, repositorio.ChamadasLiberarRetentativa);
+        Assert.Equal(0, repositorio.ChamadasConcluir);
     }
 
     [Fact]
-    public async Task Execute_DoesNotCallDependencyWhenClaimFails()
+    public async Task Executar_NaoChamaDependenciaQuandoReservaFalha()
     {
-        var repository = new FakeRepository
+        var repositorio = new RepositorioImpressaoFake
         {
-            ClaimResult = Result<ImpressaoClaim>.Failure(Errors.IdempotencyInProgress),
+            ResultadoReserva = Resultado<ImpressaoReserva>.Falha(ErrosDominio.IdempotenciaEmAndamento),
         };
-        var stock = new FakeEstoqueClient();
-        var useCase = new ImprimirNotaUseCase(repository, stock);
+        var estoque = new EstoqueClientFake();
+        var casoUso = new ImprimirNotaUseCase(repositorio, estoque);
 
-        var result = await useCase.ExecuteAsync(
+        var resultado = await casoUso.ExecutarAsync(
             Guid.NewGuid(),
             "key-1",
             "corr-1",
             null,
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.IdempotencyInProgress, result.Error);
-        Assert.Equal(0, stock.Calls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.IdempotenciaEmAndamento, resultado.Erro);
+        Assert.Equal(0, estoque.Chamadas);
     }
 
-    private static NotaFiscal Invoice(
+    private static NotaFiscal CriarNota(
         StatusNF status,
-        Guid? productId = null,
-        params int[] quantities)
+        Guid? produtoId = null,
+        params int[] quantidades)
     {
-        var invoiceId = Guid.NewGuid();
-        var values = quantities.Length == 0 ? [2] : quantities;
-        var items = values.Select(quantity => ItemNota.Restore(
+        var notaId = Guid.NewGuid();
+        var valores = quantidades.Length == 0 ? [2] : quantidades;
+        var itens = valores.Select(quantidade => ItemNota.Restaurar(
             Guid.NewGuid(),
-            invoiceId,
-            productId ?? Guid.NewGuid(),
+            notaId,
+            produtoId ?? Guid.NewGuid(),
             "SKU",
             "Produto",
-            quantity,
-            Now).Value!).ToArray();
-        return NotaFiscal.Restore(
-            invoiceId,
+            quantidade,
+            Agora).Valor!).ToArray();
+        return NotaFiscal.Restaurar(
+            notaId,
             10,
             status,
-            items,
-            Now,
-            Now,
-            status == StatusNF.Fechada ? Now : null).Value!;
+            itens,
+            Agora,
+            Agora,
+            status == StatusNF.Fechada ? Agora : null).Valor!;
     }
 
-    private static NotaFiscal Close(NotaFiscal invoice) =>
-        invoice.Fechar(Now.AddSeconds(1)).Value!;
+    private static NotaFiscal Fechar(NotaFiscal nota) =>
+        nota.Fechar(Agora.AddSeconds(1)).Valor!;
 
-    private sealed class FakeEstoqueClient : IEstoqueClient
+    private sealed class EstoqueClientFake : IEstoqueClient
     {
-        public int Calls { get; private set; }
-        public BaixaEstoqueRequest? LastRequest { get; private set; }
-        public string? LastCorrelationId { get; private set; }
-        public string? LastAuthorization { get; private set; }
-        public Result Result { get; init; } = Faturamento.Domain.Common.Result.Success();
+        public int Chamadas { get; private set; }
+        public BaixaEstoqueRequest? UltimaRequisicao { get; private set; }
+        public string? UltimoCorrelationId { get; private set; }
+        public string? UltimaAutorizacao { get; private set; }
+        public Resultado ResultadoBaixa { get; init; } = Resultado.Sucesso();
 
-        public Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+        public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
             IReadOnlyCollection<Guid> produtoIds,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken) =>
-            Task.FromResult(Result<IReadOnlyList<ProdutoSnapshot>>.Success([]));
+            Task.FromResult(Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]));
 
-        public Task<Result> BaixarAsync(
-            BaixaEstoqueRequest request,
+        public Task<Resultado> BaixarAsync(
+            BaixaEstoqueRequest requisicao,
             string correlationId,
-            string? authorization,
+            string? autorizacao,
             CancellationToken cancellationToken)
         {
-            Calls++;
-            LastRequest = request;
-            LastCorrelationId = correlationId;
-            LastAuthorization = authorization;
-            return Task.FromResult(Result);
+            Chamadas++;
+            UltimaRequisicao = requisicao;
+            UltimoCorrelationId = correlationId;
+            UltimaAutorizacao = autorizacao;
+            return Task.FromResult(ResultadoBaixa);
         }
     }
 
-    private sealed class FakeRepository : IImpressaoRepository
+    private sealed class RepositorioImpressaoFake : IImpressaoRepository
     {
-        public int ClaimCalls { get; private set; }
-        public int CompleteCalls { get; private set; }
-        public int FailCalls { get; private set; }
-        public int MakeRetryableCalls { get; private set; }
-        public string? LastKey { get; private set; }
-        public string? LastHash { get; private set; }
-        public Error? LastFailureReason { get; private set; }
-        public Result<ImpressaoClaim> ClaimResult { get; init; } =
-            Result<ImpressaoClaim>.Failure(Errors.InvoiceNotFound);
-        public Result<NotaFiscal> CompleteResult { get; init; } =
-            Result<NotaFiscal>.Failure(Errors.InvoiceNotFound);
+        public int ChamadasReservar { get; private set; }
+        public int ChamadasConcluir { get; private set; }
+        public int ChamadasFalha { get; private set; }
+        public int ChamadasLiberarRetentativa { get; private set; }
+        public string? UltimaChave { get; private set; }
+        public string? UltimoHash { get; private set; }
+        public Erro? UltimoMotivoFalha { get; private set; }
+        public Resultado<ImpressaoReserva> ResultadoReserva { get; init; } =
+            Resultado<ImpressaoReserva>.Falha(ErrosDominio.NotaNaoEncontrada);
+        public Resultado<NotaFiscal> ResultadoConclusao { get; init; } =
+            Resultado<NotaFiscal>.Falha(ErrosDominio.NotaNaoEncontrada);
 
-        public Task<Result<ImpressaoClaim>> TryClaimAsync(
+        public Task<Resultado<ImpressaoReserva>> TentarReservarAsync(
             Guid notaFiscalId,
-            string scope,
-            string idempotencyKey,
-            string requestHash,
+            string escopo,
+            string chaveIdempotencia,
+            string hashRequisicao,
             CancellationToken cancellationToken)
         {
-            ClaimCalls++;
-            LastKey = idempotencyKey;
-            LastHash = requestHash;
-            return Task.FromResult(ClaimResult);
+            ChamadasReservar++;
+            UltimaChave = chaveIdempotencia;
+            UltimoHash = hashRequisicao;
+            return Task.FromResult(ResultadoReserva);
         }
 
-        public Task<Result<NotaFiscal>> CompleteAsync(
+        public Task<Resultado<NotaFiscal>> ConcluirAsync(
             Guid notaFiscalId,
-            string scope,
-            string idempotencyKey,
-            string requestHash,
+            string escopo,
+            string chaveIdempotencia,
+            string hashRequisicao,
             CancellationToken cancellationToken)
         {
-            CompleteCalls++;
-            return Task.FromResult(CompleteResult);
+            ChamadasConcluir++;
+            return Task.FromResult(ResultadoConclusao);
         }
 
-        public Task<Result> FailAsync(
+        public Task<Resultado> RegistrarFalhaAsync(
             Guid notaFiscalId,
-            string scope,
-            string idempotencyKey,
-            string requestHash,
-            Error reason,
+            string escopo,
+            string chaveIdempotencia,
+            string hashRequisicao,
+            Erro motivo,
             CancellationToken cancellationToken)
         {
-            FailCalls++;
-            LastFailureReason = reason;
-            return Task.FromResult(Faturamento.Domain.Common.Result.Success());
+            ChamadasFalha++;
+            UltimoMotivoFalha = motivo;
+            return Task.FromResult(Resultado.Sucesso());
         }
 
-        public Task<Result> MakeClaimRetryableAsync(
+        public Task<Resultado> LiberarReservaParaRetentativaAsync(
             Guid notaFiscalId,
-            string scope,
-            string idempotencyKey,
-            string requestHash,
+            string escopo,
+            string chaveIdempotencia,
+            string hashRequisicao,
             CancellationToken cancellationToken)
         {
-            MakeRetryableCalls++;
-            return Task.FromResult(Faturamento.Domain.Common.Result.Success());
+            ChamadasLiberarRetentativa++;
+            return Task.FromResult(Resultado.Sucesso());
         }
     }
 }

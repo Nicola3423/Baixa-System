@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Faturamento.Application.DTOs;
 using Faturamento.Application.Interfaces;
 using Faturamento.Domain.Common;
@@ -13,33 +14,33 @@ namespace Faturamento.Infrastructure.HttpClients;
 
 public sealed class EstoqueHttpClient : IEstoqueClient
 {
-    public const string DebitPath = "/api/internal/estoque/baixas";
-    public const string ResolveProductsPath = "/api/internal/produtos/resolver";
-    public const string CorrelationHeaderName = "X-Correlation-ID";
-    public const string IdempotencyHeaderName = "Idempotency-Key";
+    public const string CaminhoBaixa = "/api/internal/estoque/baixas";
+    public const string CaminhoResolverProdutos = "/api/internal/produtos/resolver";
+    public const string NomeCabecalhoCorrelacao = "X-Correlation-ID";
+    public const string NomeCabecalhoIdempotencia = "Idempotency-Key";
 
     private readonly HttpClient _httpClient;
-    private readonly EstoqueResiliencePolicy _resilience;
-    private readonly EstoqueServiceCredentials _credentials;
+    private readonly EstoqueResiliencePolicy _resiliencia;
+    private readonly EstoqueServiceCredentials _credenciais;
 
     public EstoqueHttpClient(
         HttpClient httpClient,
-        EstoqueResiliencePolicy resilience,
-        EstoqueServiceCredentials credentials)
+        EstoqueResiliencePolicy resiliencia,
+        EstoqueServiceCredentials credenciais)
     {
         _httpClient = httpClient;
-        _resilience = resilience;
-        _credentials = credentials;
+        _resiliencia = resiliencia;
+        _credenciais = credenciais;
     }
 
-    public async Task<Result<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
+    public async Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
         IReadOnlyCollection<Guid> produtoIds,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        var requestedIds = produtoIds.ToArray();
-        var policyContext = new Context("estoque-produtos-resolver", new Dictionary<string, object>
+        var idsSolicitados = produtoIds.ToArray();
+        var contextoPolitica = new Context("estoque-produtos-resolver", new Dictionary<string, object>
         {
             ["InvoiceId"] = "catalog-lookup",
             ["CorrelationId"] = correlationId,
@@ -47,220 +48,211 @@ public sealed class EstoqueHttpClient : IEstoqueClient
 
         try
         {
-            using var response = await _resilience.Pipeline.ExecuteAsync(
-                (_, token) => SendResolveAttemptAsync(
-                    requestedIds,
+            using var resposta = await _resiliencia.Pipeline.ExecuteAsync(
+                (_, token) => EnviarTentativaResolucaoAsync(
+                    idsSolicitados,
                     correlationId,
-                    authorization,
+                    autorizacao,
                     token),
-                policyContext,
+                contextoPolitica,
                 cancellationToken).ConfigureAwait(false);
 
-            if (!response.IsSuccessStatusCode)
+            if (!resposta.IsSuccessStatusCode)
             {
-                return response.StatusCode switch
+                return resposta.StatusCode switch
                 {
                     HttpStatusCode.NotFound =>
-                        Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockProductNotFound),
+                        Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.ProdutoEstoqueNaoEncontrado),
                     HttpStatusCode.RequestTimeout =>
-                        Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockTimeout),
-                    _ => Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable),
+                        Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.TempoLimiteEstoque),
+                    _ => Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel),
                 };
             }
 
-            var payload = await response.Content.ReadFromJsonAsync<ResolveProductsResponse>(
+            var payload = await resposta.Content.ReadFromJsonAsync<ResolverProdutosResposta>(
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (!IsValidResolution(payload, requestedIds))
+            if (!EhResolucaoValida(payload, idsSolicitados))
             {
-                return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable);
+                return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel);
             }
 
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Success(
-                payload!.Items
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso(
+                payload!.Itens
                     .Select(item => new ProdutoSnapshot(item.Id, item.Codigo, item.Descricao))
                     .ToArray());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.RequestCancelled);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (TimeoutRejectedException)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockTimeout);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.TempoLimiteEstoque);
         }
         catch (BrokenCircuitException)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel);
         }
         catch (HttpRequestException)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel);
         }
         catch (JsonException)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel);
         }
-        catch (Exception exception) when (
-            exception is InvalidOperationException or IOException or NotSupportedException)
+        catch (Exception excecao) when (
+            excecao is InvalidOperationException or IOException or NotSupportedException)
         {
-            return Result<IReadOnlyList<ProdutoSnapshot>>.Failure(Errors.StockUnavailable);
+            return Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.EstoqueIndisponivel);
         }
     }
 
-    public async Task<Result> BaixarAsync(
-        BaixaEstoqueRequest request,
+    public async Task<Resultado> BaixarAsync(
+        BaixaEstoqueRequest requisicao,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        var policyContext = new Context("estoque-baixa", new Dictionary<string, object>
+        var contextoPolitica = new Context("estoque-baixa", new Dictionary<string, object>
         {
-            ["InvoiceId"] = request.NotaFiscalId,
+            ["InvoiceId"] = requisicao.NotaFiscalId,
             ["CorrelationId"] = correlationId,
         });
 
         try
         {
-            using var response = await _resilience.Pipeline.ExecuteAsync(
-                (_, token) => SendAttemptAsync(
-                    request,
+            using var resposta = await _resiliencia.Pipeline.ExecuteAsync(
+                (_, token) => EnviarTentativaBaixaAsync(
+                    requisicao,
                     correlationId,
-                    authorization,
+                    autorizacao,
                     token),
-                policyContext,
+                contextoPolitica,
                 cancellationToken).ConfigureAwait(false);
 
-            if (response.IsSuccessStatusCode)
+            if (resposta.IsSuccessStatusCode)
             {
-                return Result.Success();
+                return Resultado.Sucesso();
             }
 
-            return response.StatusCode switch
+            return resposta.StatusCode switch
             {
                 HttpStatusCode.UnprocessableEntity or HttpStatusCode.NotFound =>
-                    Result.Failure(Errors.InsufficientStock),
-                HttpStatusCode.RequestTimeout => Result.Failure(Errors.StockTimeout),
-                _ => Result.Failure(Errors.StockUnavailable),
+                    Resultado.Falha(ErrosDominio.SaldoInsuficiente),
+                HttpStatusCode.RequestTimeout => Resultado.Falha(ErrosDominio.TempoLimiteEstoque),
+                _ => Resultado.Falha(ErrosDominio.EstoqueIndisponivel),
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result.Failure(Errors.RequestCancelled);
+            return Resultado.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (TimeoutRejectedException)
         {
-            return Result.Failure(Errors.StockTimeout);
+            return Resultado.Falha(ErrosDominio.TempoLimiteEstoque);
         }
         catch (BrokenCircuitException)
         {
-            return Result.Failure(Errors.StockUnavailable);
+            return Resultado.Falha(ErrosDominio.EstoqueIndisponivel);
         }
         catch (HttpRequestException)
         {
-            return Result.Failure(Errors.StockUnavailable);
+            return Resultado.Falha(ErrosDominio.EstoqueIndisponivel);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException)
+        catch (Exception excecao) when (excecao is InvalidOperationException or IOException)
         {
-            return Result.Failure(Errors.StockUnavailable);
+            return Resultado.Falha(ErrosDominio.EstoqueIndisponivel);
         }
     }
 
-    private async Task<HttpResponseMessage> SendAttemptAsync(
-        BaixaEstoqueRequest request,
+    private async Task<HttpResponseMessage> EnviarTentativaBaixaAsync(
+        BaixaEstoqueRequest requisicao,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, DebitPath)
+        using var mensagem = new HttpRequestMessage(HttpMethod.Post, CaminhoBaixa)
         {
-            Content = JsonContent.Create(new DebitRequest(
-                request.NotaFiscalId,
-                request.Itens.Select(item =>
-                    new DebitItemRequest(item.ProdutoId, item.Quantidade)).ToArray())),
+            Content = JsonContent.Create(new BaixaPayload(
+                requisicao.NotaFiscalId,
+                requisicao.Itens.Select(item =>
+                    new BaixaItemPayload(item.ProdutoId, item.Quantidade)).ToArray())),
         };
-        message.Headers.TryAddWithoutValidation(
-            IdempotencyHeaderName,
-            request.IdempotencyKey);
-        message.Headers.TryAddWithoutValidation(
-            CorrelationHeaderName,
-            correlationId);
-        message.Headers.TryAddWithoutValidation(
-            EstoqueServiceCredentials.HeaderName,
-            _credentials.Token);
-
-        if (AuthenticationHeaderValue.TryParse(authorization, out var authentication))
-        {
-            message.Headers.Authorization = authentication;
-        }
+        mensagem.Headers.TryAddWithoutValidation(
+            NomeCabecalhoIdempotencia,
+            requisicao.ChaveIdempotencia);
+        AdicionarCabecalhosEncaminhados(mensagem, correlationId, autorizacao);
 
         return await _httpClient.SendAsync(
-            message,
+            mensagem,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<HttpResponseMessage> SendResolveAttemptAsync(
+    private async Task<HttpResponseMessage> EnviarTentativaResolucaoAsync(
         IReadOnlyCollection<Guid> produtoIds,
         string correlationId,
-        string? authorization,
+        string? autorizacao,
         CancellationToken cancellationToken)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, ResolveProductsPath)
+        using var mensagem = new HttpRequestMessage(HttpMethod.Post, CaminhoResolverProdutos)
         {
-            Content = JsonContent.Create(new ResolveProductsRequest(produtoIds)),
+            Content = JsonContent.Create(new ResolverProdutosPayload(produtoIds)),
         };
-        AddForwardedHeaders(message, correlationId, authorization);
+        AdicionarCabecalhosEncaminhados(mensagem, correlationId, autorizacao);
 
         return await _httpClient.SendAsync(
-            message,
+            mensagem,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken).ConfigureAwait(false);
     }
 
-    private void AddForwardedHeaders(
-        HttpRequestMessage message,
+    private void AdicionarCabecalhosEncaminhados(
+        HttpRequestMessage mensagem,
         string correlationId,
-        string? authorization)
+        string? autorizacao)
     {
-        message.Headers.TryAddWithoutValidation(CorrelationHeaderName, correlationId);
-        message.Headers.TryAddWithoutValidation(
-            EstoqueServiceCredentials.HeaderName,
-            _credentials.Token);
+        mensagem.Headers.TryAddWithoutValidation(NomeCabecalhoCorrelacao, correlationId);
+        mensagem.Headers.TryAddWithoutValidation(
+            EstoqueServiceCredentials.NomeCabecalho,
+            _credenciais.Token);
 
-        if (AuthenticationHeaderValue.TryParse(authorization, out var authentication))
+        if (AuthenticationHeaderValue.TryParse(autorizacao, out var autenticacao))
         {
-            message.Headers.Authorization = authentication;
+            mensagem.Headers.Authorization = autenticacao;
         }
     }
 
-    private static bool IsValidResolution(
-        ResolveProductsResponse? payload,
-        IReadOnlyCollection<Guid> requestedIds)
+    private static bool EhResolucaoValida(
+        ResolverProdutosResposta? payload,
+        IReadOnlyCollection<Guid> idsSolicitados)
     {
-        if (payload?.Items is null || payload.Items.Count != requestedIds.Count)
+        if (payload?.Itens is null || payload.Itens.Count != idsSolicitados.Count)
         {
             return false;
         }
 
-        var requested = requestedIds.ToHashSet();
-        var returned = new HashSet<Guid>();
-        return payload.Items.All(item =>
+        var solicitados = idsSolicitados.ToHashSet();
+        var retornados = new HashSet<Guid>();
+        return payload.Itens.All(item =>
             item.Id != Guid.Empty &&
-            requested.Contains(item.Id) &&
-            returned.Add(item.Id) &&
+            solicitados.Contains(item.Id) &&
+            retornados.Add(item.Id) &&
             !string.IsNullOrWhiteSpace(item.Codigo) &&
             !string.IsNullOrWhiteSpace(item.Descricao));
     }
 
-    private sealed record DebitRequest(
+    private sealed record BaixaPayload(
         Guid OperacaoId,
-        IReadOnlyList<DebitItemRequest> Itens);
+        IReadOnlyList<BaixaItemPayload> Itens);
 
-    private sealed record DebitItemRequest(Guid ProdutoId, int Quantidade);
+    private sealed record BaixaItemPayload(Guid ProdutoId, int Quantidade);
 
-    private sealed record ResolveProductsRequest(IReadOnlyCollection<Guid> ProdutoIds);
+    private sealed record ResolverProdutosPayload(IReadOnlyCollection<Guid> ProdutoIds);
 
-    private sealed record ResolveProductsResponse(IReadOnlyList<ResolveProductItem> Items);
+    private sealed record ResolverProdutosResposta(
+        [property: JsonPropertyName("items")] IReadOnlyList<ProdutoResolvidoItem> Itens);
 
-    private sealed record ResolveProductItem(Guid Id, string Codigo, string Descricao);
+    private sealed record ProdutoResolvidoItem(Guid Id, string Codigo, string Descricao);
 }

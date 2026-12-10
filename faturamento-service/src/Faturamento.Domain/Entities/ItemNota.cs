@@ -4,8 +4,8 @@ namespace Faturamento.Domain.Entities;
 
 public sealed class ItemNota
 {
-    public const int ProductCodeMaxLength = 64;
-    public const int ProductDescriptionMaxLength = 255;
+    public const int TamanhoMaximoCodigoProduto = 64;
+    public const int TamanhoMaximoDescricaoProduto = 255;
 
     private ItemNota(
         Guid id,
@@ -14,7 +14,7 @@ public sealed class ItemNota
         string produtoCodigo,
         string produtoDescricao,
         int quantidade,
-        DateTimeOffset createdAt)
+        DateTimeOffset criadoEm)
     {
         Id = id;
         NotaFiscalId = notaFiscalId;
@@ -22,7 +22,7 @@ public sealed class ItemNota
         ProdutoCodigo = produtoCodigo;
         ProdutoDescricao = produtoDescricao;
         Quantidade = quantidade;
-        CreatedAt = createdAt;
+        CriadoEm = criadoEm;
     }
 
     public Guid Id { get; }
@@ -37,63 +37,63 @@ public sealed class ItemNota
 
     public int Quantidade { get; }
 
-    public DateTimeOffset CreatedAt { get; }
+    public DateTimeOffset CriadoEm { get; }
 
-    public static Result<ItemNota> Restore(
+    public static Resultado<ItemNota> Restaurar(
         Guid id,
         Guid notaFiscalId,
         Guid produtoId,
         string? produtoCodigo,
         string? produtoDescricao,
         int quantidade,
-        DateTimeOffset createdAt)
+        DateTimeOffset criadoEm)
     {
         if (id == Guid.Empty)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemId);
+            return Resultado<ItemNota>.Falha(ErrosDominio.IdItemInvalido);
         }
 
         if (notaFiscalId == Guid.Empty)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemInvoiceId);
+            return Resultado<ItemNota>.Falha(ErrosDominio.IdNotaItemInvalido);
         }
 
         if (produtoId == Guid.Empty)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemProductId);
+            return Resultado<ItemNota>.Falha(ErrosDominio.IdProdutoItemInvalido);
         }
 
-        var normalizedCode = produtoCodigo?.Trim();
-        if (string.IsNullOrWhiteSpace(normalizedCode) ||
-            normalizedCode.Length > ProductCodeMaxLength)
+        var codigoNormalizado = produtoCodigo?.Trim();
+        if (string.IsNullOrWhiteSpace(codigoNormalizado) ||
+            codigoNormalizado.Length > TamanhoMaximoCodigoProduto)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemProductCode);
+            return Resultado<ItemNota>.Falha(ErrosDominio.CodigoProdutoItemInvalido);
         }
 
-        var normalizedDescription = produtoDescricao?.Trim();
-        if (string.IsNullOrWhiteSpace(normalizedDescription) ||
-            normalizedDescription.Length > ProductDescriptionMaxLength)
+        var descricaoNormalizada = produtoDescricao?.Trim();
+        if (string.IsNullOrWhiteSpace(descricaoNormalizada) ||
+            descricaoNormalizada.Length > TamanhoMaximoDescricaoProduto)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemProductDescription);
+            return Resultado<ItemNota>.Falha(ErrosDominio.DescricaoProdutoItemInvalida);
         }
 
         if (quantidade <= 0)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemQuantity);
+            return Resultado<ItemNota>.Falha(ErrosDominio.QuantidadeItemInvalida);
         }
 
-        if (createdAt == default)
+        if (criadoEm == default)
         {
-            return Result<ItemNota>.Failure(Errors.InvalidItemDates);
+            return Resultado<ItemNota>.Falha(ErrosDominio.DatasItemInvalidas);
         }
 
-        return Result<ItemNota>.Success(new ItemNota(
+        return Resultado<ItemNota>.Sucesso(new ItemNota(
             id,
             notaFiscalId,
             produtoId,
-            normalizedCode,
-            normalizedDescription,
+            codigoNormalizado,
+            descricaoNormalizada,
             quantidade,
-            createdAt));
+            criadoEm));
     }
 }

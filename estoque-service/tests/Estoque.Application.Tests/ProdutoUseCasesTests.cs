@@ -9,229 +9,230 @@ namespace Estoque.Application.Tests;
 
 public sealed class ProdutoUseCasesTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Agora = new(2026, 8, 13, 12, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task Create_DoesNotCallRepositoryWhenInputIsInvalid()
+    public async Task Criar_NaoChamaRepositorioQuandoEntradaEhInvalida()
     {
-        var repository = new FakeProdutoRepository();
-        var useCases = CreateUseCases(repository);
+        var repositorio = new RepositorioProdutoFalso();
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.CreateAsync(
-            new CreateProdutoCommand("", "Produto", 0),
+        var resultado = await casosUso.CriarAsync(
+            new CriarProdutoCommand("", "Produto", 0),
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidProductCode, result.Error);
-        Assert.Equal(0, repository.CreateCalls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.CodigoProdutoInvalido, resultado.Erro);
+        Assert.Equal(0, repositorio.ChamadasCriar);
     }
 
     [Fact]
-    public async Task UpdateSaldo_ForwardsExpectedVersionAndQuantity()
+    public async Task AtualizarSaldo_EncaminhaVersaoEsperadaEQuantidade()
     {
-        var product = Product("SKU", saldo: 7, version: 4);
-        var repository = new FakeProdutoRepository
+        var produto = CriarProduto("SKU", saldo: 7, versao: 4);
+        var repositorio = new RepositorioProdutoFalso
         {
-            UpdateSaldoResult = Result<Produto>.Success(product),
+            ResultadoAtualizarSaldo = Resultado<Produto>.Sucesso(produto),
         };
-        var useCases = CreateUseCases(repository);
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.UpdateSaldoAsync(
-            new UpdateSaldoCommand(product.Id, 3, 4),
+        var resultado = await casosUso.AtualizarSaldoAsync(
+            new AtualizarSaldoCommand(produto.Id, 3, 4),
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal((product.Id, 4L, 3), repository.LastStockUpdate);
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal((produto.Id, 4L, 3), repositorio.UltimaAtualizacaoSaldo);
     }
 
     [Theory]
     [InlineData(0, 1)]
     [InlineData(-1, 1)]
     [InlineData(1, 0)]
-    public async Task UpdateSaldo_RejectsInvalidQuantityOrVersion(int quantity, long version)
+    public async Task AtualizarSaldo_RejeitaQuantidadeOuVersaoInvalidas(int quantidade, long versao)
     {
-        var repository = new FakeProdutoRepository();
-        var useCases = CreateUseCases(repository);
+        var repositorio = new RepositorioProdutoFalso();
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.UpdateSaldoAsync(
-            new UpdateSaldoCommand(Guid.NewGuid(), quantity, version),
+        var resultado = await casosUso.AtualizarSaldoAsync(
+            new AtualizarSaldoCommand(Guid.NewGuid(), quantidade, versao),
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Null(repository.LastStockUpdate);
+        Assert.True(resultado.EhFalha);
+        Assert.Null(repositorio.UltimaAtualizacaoSaldo);
     }
 
     [Fact]
-    public async Task List_UsesOpaqueCursorAndReturnsNextPageToken()
+    public async Task Listar_UsaCursorOpacoERetornaTokenDaProximaPagina()
     {
-        var first = Product("A", 1, 1);
-        var second = Product("B", 1, 1);
-        var extra = Product("C", 1, 1);
-        var repository = new FakeProdutoRepository
+        var primeiro = CriarProduto("A", 1, 1);
+        var segundo = CriarProduto("B", 1, 1);
+        var extra = CriarProduto("C", 1, 1);
+        var repositorio = new RepositorioProdutoFalso
         {
-            Products = [first, second, extra],
+            Produtos = [primeiro, segundo, extra],
         };
-        var useCases = CreateUseCases(repository);
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.ListAsync(
-            new ListProdutosQuery(null, 2),
+        var resultado = await casosUso.ListarAsync(
+            new ListarProdutosQuery(null, 2),
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal(2, result.Value!.Items.Count);
-        Assert.True(result.Value.HasMore);
-        Assert.False(string.IsNullOrWhiteSpace(result.Value.NextCursor));
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal(2, resultado.Valor!.Itens.Count);
+        Assert.True(resultado.Valor.PossuiMais);
+        Assert.False(string.IsNullOrWhiteSpace(resultado.Valor.ProximoCursor));
 
-        var decoded = CursorCodec.Decode(result.Value.NextCursor);
-        Assert.True(decoded.IsSuccess);
-        Assert.Equal("B", decoded.Value!.Value);
-        Assert.Equal(3, repository.LastTake);
+        var decodificado = CursorCodec.Decodificar(resultado.Valor.ProximoCursor);
+        Assert.True(decodificado.EhSucesso);
+        Assert.Equal("B", decodificado.Valor!.Valor);
+        Assert.Equal(3, repositorio.UltimoLimiteSolicitado);
     }
 
     [Fact]
-    public async Task List_RejectsTamperedCursorBeforeRepositoryCall()
+    public async Task Listar_RejeitaCursorAdulteradoAntesDeChamarRepositorio()
     {
-        var repository = new FakeProdutoRepository();
-        var useCases = CreateUseCases(repository);
+        var repositorio = new RepositorioProdutoFalso();
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.ListAsync(
-            new ListProdutosQuery("not-a-valid-cursor", 20),
+        var resultado = await casosUso.ListarAsync(
+            new ListarProdutosQuery("not-a-valid-cursor", 20),
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
-        Assert.Equal(Errors.InvalidCursor, result.Error);
-        Assert.Equal(0, repository.ListCalls);
+        Assert.True(resultado.EhFalha);
+        Assert.Equal(ErrosDominio.CursorInvalido, resultado.Erro);
+        Assert.Equal(0, repositorio.ChamadasListar);
     }
 
     [Fact]
-    public async Task ResolveActive_PreservesRequestedOrderAndReturnsOnlyMetadata()
+    public async Task ResolverAtivos_PreservaOrdemSolicitadaERetornaSomenteMetadados()
     {
-        var first = Product("SKU-B", 7, 3);
-        var second = Product("SKU-A", 2, 8);
-        var repository = new FakeProdutoRepository
+        var primeiro = CriarProduto("SKU-B", 7, 3);
+        var segundo = CriarProduto("SKU-A", 2, 8);
+        var repositorio = new RepositorioProdutoFalso
         {
-            ResolveResult = Result<IReadOnlyList<Produto>>.Success([first, second]),
+            ResultadoResolucao = Resultado<IReadOnlyList<Produto>>.Sucesso([primeiro, segundo]),
         };
-        var useCases = CreateUseCases(repository);
+        var casosUso = CriarCasosUso(repositorio);
 
-        var result = await useCases.ResolveActiveAsync(
-            new ResolveProdutosCommand([first.Id, second.Id]),
+        var resultado = await casosUso.ResolverAtivosAsync(
+            new ResolverProdutosCommand([primeiro.Id, segundo.Id]),
             CancellationToken.None);
 
-        Assert.True(result.IsSuccess);
-        Assert.Equal([first.Id, second.Id], result.Value!.Items.Select(item => item.Id));
-        Assert.Equal(["SKU-B", "SKU-A"], result.Value.Items.Select(item => item.Codigo));
-        Assert.Equal([first.Id, second.Id], repository.LastResolvedIds);
+        Assert.True(resultado.EhSucesso);
+        Assert.Equal([primeiro.Id, segundo.Id], resultado.Valor!.Itens.Select(item => item.Id));
+        Assert.Equal(["SKU-B", "SKU-A"], resultado.Valor.Itens.Select(item => item.Codigo));
+        Assert.Equal([primeiro.Id, segundo.Id], repositorio.UltimosIdsResolvidos);
     }
 
     [Fact]
-    public async Task ResolveActive_RejectsDuplicateIdsBeforeRepositoryCall()
+    public async Task ResolverAtivos_RejeitaIdsDuplicadosAntesDeChamarRepositorio()
     {
-        var repository = new FakeProdutoRepository();
-        var useCases = CreateUseCases(repository);
+        var repositorio = new RepositorioProdutoFalso();
+        var casosUso = CriarCasosUso(repositorio);
         var id = Guid.NewGuid();
 
-        var result = await useCases.ResolveActiveAsync(
-            new ResolveProdutosCommand([id, id]),
+        var resultado = await casosUso.ResolverAtivosAsync(
+            new ResolverProdutosCommand([id, id]),
             CancellationToken.None);
 
-        Assert.Equal(Errors.DuplicateProductInLookup, result.Error);
-        Assert.Null(repository.LastResolvedIds);
+        Assert.Equal(ErrosDominio.ProdutoDuplicadoNaConsulta, resultado.Erro);
+        Assert.Null(repositorio.UltimosIdsResolvidos);
     }
 
     [Fact]
-    public void Cursor_RoundTripsMaximumLengthUnicodeCode()
+    public void Cursor_PreservaCodigoUnicodeNoTamanhoMaximo()
     {
-        var code = ProdutoCodigo.Create(new string('\u754C', ProdutoCodigo.MaxLength));
+        var codigo = ProdutoCodigo.Criar(new string('\u754C', ProdutoCodigo.TamanhoMaximo));
 
-        var encoded = CursorCodec.Encode(code.Value!);
-        var decoded = CursorCodec.Decode(encoded);
+        var codificado = CursorCodec.Codificar(codigo.Valor!);
+        var decodificado = CursorCodec.Decodificar(codificado);
 
-        Assert.True(decoded.IsSuccess);
-        Assert.Equal(code.Value, decoded.Value);
+        Assert.True(decodificado.EhSucesso);
+        Assert.Equal(codigo.Valor, decodificado.Valor);
     }
 
     [Fact]
-    public void Cursor_RejectsInvalidUtf8InsteadOfReplacingBytes()
+    public void Cursor_RejeitaUtf8InvalidoEmVezDeSubstituirBytes()
     {
-        var decoded = CursorCodec.Decode("djE6_w");
+        var decodificado = CursorCodec.Decodificar("djE6_w");
 
-        Assert.True(decoded.IsFailure);
-        Assert.Equal(Errors.InvalidCursor, decoded.Error);
+        Assert.True(decodificado.EhFalha);
+        Assert.Equal(ErrosDominio.CursorInvalido, decodificado.Erro);
     }
 
-    private static ProdutoUseCases CreateUseCases(FakeProdutoRepository repository) =>
-        new(repository, new FixedTimeProvider(Now));
+    private static ProdutoUseCases CriarCasosUso(RepositorioProdutoFalso repositorio) =>
+        new(repositorio, new ProvedorTempoFixo(Agora));
 
-    private static Produto Product(string code, int saldo, long version) =>
-        Produto.Restore(Guid.NewGuid(), code, "Produto", saldo, version, Now, Now, null).Value!;
+    private static Produto CriarProduto(string codigo, int saldo, long versao) =>
+        Produto.Restaurar(Guid.NewGuid(), codigo, "Produto", saldo, versao, Agora, Agora, null).Valor!;
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    private sealed class ProvedorTempoFixo(DateTimeOffset agora) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public override DateTimeOffset GetUtcNow() => agora;
     }
 
-    private sealed class FakeProdutoRepository : IProdutoRepository
+    private sealed class RepositorioProdutoFalso : IProdutoRepository
     {
-        public int CreateCalls { get; private set; }
-        public int ListCalls { get; private set; }
-        public int LastTake { get; private set; }
-        public (Guid Id, long Version, int Quantity)? LastStockUpdate { get; private set; }
-        public IReadOnlyList<Produto> Products { get; init; } = [];
-        public Result<Produto>? UpdateSaldoResult { get; init; }
-        public Result<IReadOnlyList<Produto>> ResolveResult { get; init; } =
-            Result<IReadOnlyList<Produto>>.Success([]);
-        public IReadOnlyCollection<Guid>? LastResolvedIds { get; private set; }
+        public int ChamadasCriar { get; private set; }
+        public int ChamadasListar { get; private set; }
+        public int UltimoLimiteSolicitado { get; private set; }
+        public (Guid Id, long Versao, int Quantidade)? UltimaAtualizacaoSaldo { get; private set; }
+        public IReadOnlyList<Produto> Produtos { get; init; } = [];
+        public Resultado<Produto>? ResultadoAtualizarSaldo { get; init; }
+        public Resultado<IReadOnlyList<Produto>> ResultadoResolucao { get; init; } =
+            Resultado<IReadOnlyList<Produto>>.Sucesso([]);
+        public IReadOnlyCollection<Guid>? UltimosIdsResolvidos { get; private set; }
 
-        public Task<Result<Produto>> CreateAsync(Produto produto, CancellationToken cancellationToken)
+        public Task<Resultado<Produto>> CriarAsync(Produto produto, CancellationToken cancellationToken)
         {
-            CreateCalls++;
-            return Task.FromResult(Result<Produto>.Success(produto));
+            ChamadasCriar++;
+            return Task.FromResult(Resultado<Produto>.Sucesso(produto));
         }
 
-        public Task<Result<Produto>> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(Result<Produto>.Failure(Errors.ProductNotFound));
+        public Task<Resultado<Produto>> ObterPorIdAsync(Guid id, CancellationToken cancellationToken) =>
+            Task.FromResult(Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado));
 
-        public Task<Result<IReadOnlyList<Produto>>> ResolveActiveByIdsAsync(
+        public Task<Resultado<IReadOnlyList<Produto>>> ResolverAtivosPorIdsAsync(
             IReadOnlyCollection<Guid> ids,
             CancellationToken cancellationToken)
         {
-            LastResolvedIds = ids.ToArray();
-            return Task.FromResult(ResolveResult);
+            UltimosIdsResolvidos = ids.ToArray();
+            return Task.FromResult(ResultadoResolucao);
         }
 
-        public Task<Result<IReadOnlyList<Produto>>> ListActiveAsync(
-            ProdutoCodigo? afterCodigo,
-            int take,
-            CancellationToken cancellationToken)
-        {
-            ListCalls++;
-            LastTake = take;
-            return Task.FromResult(Result<IReadOnlyList<Produto>>.Success(Products));
-        }
-
-        public Task<Result<Produto>> UpdateDetailsAsync(
-            Guid id,
-            ProdutoCodigo codigo,
-            ProdutoDescricao descricao,
-            long expectedVersion,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Result<Produto>.Failure(Errors.ProductNotFound));
-
-        public Task<Result<Produto>> UpdateSaldoAsync(
-            Guid id,
-            long expectedVersion,
+        public Task<Resultado<IReadOnlyList<Produto>>> ListarAtivosAsync(
+            ProdutoCodigo? aposCodigo,
             int quantidade,
             CancellationToken cancellationToken)
         {
-            LastStockUpdate = (id, expectedVersion, quantidade);
-            return Task.FromResult(UpdateSaldoResult ?? Result<Produto>.Failure(Errors.ProductNotFound));
+            ChamadasListar++;
+            UltimoLimiteSolicitado = quantidade;
+            return Task.FromResult(Resultado<IReadOnlyList<Produto>>.Sucesso(Produtos));
         }
 
-        public Task<Result> SoftDeleteAsync(
+        public Task<Resultado<Produto>> AtualizarDetalhesAsync(
             Guid id,
-            long expectedVersion,
+            ProdutoCodigo codigo,
+            ProdutoDescricao descricao,
+            long versaoEsperada,
             CancellationToken cancellationToken) =>
-            Task.FromResult(Result.Failure(Errors.ProductNotFound));
+            Task.FromResult(Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado));
+
+        public Task<Resultado<Produto>> AtualizarSaldoAsync(
+            Guid id,
+            long versaoEsperada,
+            int quantidade,
+            CancellationToken cancellationToken)
+        {
+            UltimaAtualizacaoSaldo = (id, versaoEsperada, quantidade);
+            return Task.FromResult(
+                ResultadoAtualizarSaldo ?? Resultado<Produto>.Falha(ErrosDominio.ProdutoNaoEncontrado));
+        }
+
+        public Task<Resultado> ExcluirLogicamenteAsync(
+            Guid id,
+            long versaoEsperada,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(Resultado.Falha(ErrosDominio.ProdutoNaoEncontrado));
     }
 }

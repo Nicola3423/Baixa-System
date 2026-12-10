@@ -3,52 +3,52 @@ using System.Text;
 namespace Estoque.Api.Configuration;
 
 public sealed record JwtSettings(
-    string Issuer,
-    string Audience,
-    string Secret,
-    TimeSpan ClockSkew)
+    string Emissor,
+    string Audiencia,
+    string Segredo,
+    TimeSpan ToleranciaRelogio)
 {
-    public static JwtSettings FromConfiguration(
-        IConfiguration configuration,
-        IHostEnvironment environment)
+    public static JwtSettings DaConfiguracao(
+        IConfiguration configuracao,
+        IHostEnvironment ambiente)
     {
-        var issuer = configuration["Jwt:Issuer"];
-        var audience = configuration["Jwt:Audience"];
-        var secret = configuration["Jwt:Secret"];
-        var clockSkewSeconds = configuration.GetValue("Jwt:ClockSkewSeconds", 30);
+        var emissor = configuracao["Jwt:Issuer"];
+        var audiencia = configuracao["Jwt:Audience"];
+        var segredo = configuracao["Jwt:Secret"];
+        var toleranciaSegundos = configuracao.GetValue("Jwt:ClockSkewSeconds", 30);
 
-        if (string.IsNullOrWhiteSpace(issuer))
+        if (string.IsNullOrWhiteSpace(emissor))
         {
-            throw new InvalidOperationException("Jwt:Issuer is required.");
+            throw new InvalidOperationException("Jwt:Issuer é obrigatório.");
         }
 
-        if (string.IsNullOrWhiteSpace(audience))
+        if (string.IsNullOrWhiteSpace(audiencia))
         {
-            throw new InvalidOperationException("Jwt:Audience is required.");
+            throw new InvalidOperationException("Jwt:Audience é obrigatório.");
         }
 
-        if (string.IsNullOrWhiteSpace(secret) || Encoding.UTF8.GetByteCount(secret) < 32)
+        if (string.IsNullOrWhiteSpace(segredo) || Encoding.UTF8.GetByteCount(segredo) < 32)
         {
-            throw new InvalidOperationException("Jwt:Secret must contain at least 32 UTF-8 bytes.");
+            throw new InvalidOperationException("Jwt:Secret deve conter ao menos 32 bytes UTF-8.");
         }
 
-        if (clockSkewSeconds is < 0 or > 300)
+        if (toleranciaSegundos is < 0 or > 300)
         {
-            throw new InvalidOperationException("Jwt:ClockSkewSeconds must be between 0 and 300.");
+            throw new InvalidOperationException("Jwt:ClockSkewSeconds deve estar entre 0 e 300.");
         }
 
-        if (environment.IsProduction() &&
-            (secret.Contains("change-me", StringComparison.OrdinalIgnoreCase) ||
-             secret.Contains("dev-only", StringComparison.OrdinalIgnoreCase)))
+        if (ambiente.IsProduction() &&
+            (segredo.Contains("change-me", StringComparison.OrdinalIgnoreCase) ||
+             segredo.Contains("development", StringComparison.OrdinalIgnoreCase) ||
+             segredo.Contains("dev-only", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException("Jwt:Secret contains a forbidden production placeholder.");
+            throw new InvalidOperationException("Jwt:Secret contém um placeholder proibido em produção.");
         }
 
         return new JwtSettings(
-            issuer.Trim(),
-            audience.Trim(),
-            secret,
-            TimeSpan.FromSeconds(clockSkewSeconds));
+            emissor.Trim(),
+            audiencia.Trim(),
+            segredo,
+            TimeSpan.FromSeconds(toleranciaSegundos));
     }
 }
-

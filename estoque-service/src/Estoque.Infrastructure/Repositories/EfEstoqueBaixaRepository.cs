@@ -10,11 +10,11 @@ namespace Estoque.Infrastructure.Repositories;
 
 public sealed class EfEstoqueBaixaRepository : IEstoqueBaixaRepository
 {
-    private const int QueryTimeoutSeconds = 5;
-    private const string Scope = "faturamento.nota-fiscal.imprimir";
-    private const string LockNotAvailableSqlState = "55P03";
+    private const int TempoLimiteConsultaSegundos = 5;
+    private const string Escopo = "faturamento.nota-fiscal.imprimir";
+    private const string CodigoSqlBloqueioIndisponivel = "55P03";
 
-    private static readonly JsonSerializerOptions JsonOptions =
+    private static readonly JsonSerializerOptions OpcoesJson =
         new(JsonSerializerDefaults.Web);
 
     private readonly EstoqueDbContext _dbContext;
@@ -24,25 +24,25 @@ public sealed class EfEstoqueBaixaRepository : IEstoqueBaixaRepository
         _dbContext = dbContext;
     }
 
-    public Task<Result<BaixaEstoqueResultado>> DebitBatchAsync(
+    public Task<Resultado<BaixaEstoqueResultado>> BaixarEmLoteAsync(
         Guid operacaoId,
-        string idempotencyKey,
-        string requestHash,
+        string chaveIdempotencia,
+        string hashRequisicao,
         IReadOnlyList<BaixaEstoqueItem> itens,
-        CancellationToken cancellationToken) => ExecuteAsync(async timeoutToken =>
+        CancellationToken cancellationToken) => ExecutarAsync(async tokenLimite =>
     {
-        await using var transaction = await _dbContext.Database
-            .BeginTransactionAsync(timeoutToken)
+        await using var transacao = await _dbContext.Database
+            .BeginTransactionAsync(tokenLimite)
             .ConfigureAwait(false);
 
         await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
             DELETE FROM idempotency_keys
-            WHERE scope = {Scope}
-              AND idempotency_key = {idempotencyKey}
+            WHERE scope = {Escopo}
+              AND idempotency_key = {chaveIdempotencia}
               AND expires_at <= clock_timestamp();
-            """, timeoutToken).ConfigureAwait(false);
+            """, tokenLimite).ConfigureAwait(false);
 
-        var inserted = await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var inseridos = await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO idempotency_keys (
                 scope,
                 idempotency_key,
@@ -53,256 +53,256 @@ public sealed class EfEstoqueBaixaRepository : IEstoqueBaixaRepository
                 expires_at
             )
             VALUES (
-                {Scope},
-                {idempotencyKey},
-                {requestHash},
+                {Escopo},
+                {chaveIdempotencia},
+                {hashRequisicao},
                 'PROCESSING',
                 {operacaoId},
                 clock_timestamp() + INTERVAL '30 seconds',
                 clock_timestamp() + INTERVAL '24 hours'
             )
             ON CONFLICT (scope, idempotency_key) DO NOTHING;
-            """, timeoutToken).ConfigureAwait(false);
+            """, tokenLimite).ConfigureAwait(false);
 
-        if (inserted == 0)
+        if (inseridos == 0)
         {
-            var existingRows = await _dbContext.IdempotencyKeys
+            var linhasExistentes = await _dbContext.ChavesIdempotencia
                 .FromSqlInterpolated($"""
                     SELECT *
                     FROM idempotency_keys
-                    WHERE scope = {Scope}
-                      AND idempotency_key = {idempotencyKey}
+                    WHERE scope = {Escopo}
+                      AND idempotency_key = {chaveIdempotencia}
                     FOR UPDATE
                     """)
                 .AsNoTracking()
-                .ToListAsync(timeoutToken)
+                .ToListAsync(tokenLimite)
                 .ConfigureAwait(false);
-            var existing = existingRows.SingleOrDefault();
+            var existente = linhasExistentes.SingleOrDefault();
 
-            if (existing is null)
+            if (existente is null)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<BaixaEstoqueResultado>.Failure(
-                    Errors.PersistenceInvariantViolation);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<BaixaEstoqueResultado>.Falha(
+                    ErrosDominio.ViolacaoInvariantePersistencia);
             }
 
-            if (!string.Equals(existing.RequestHash, requestHash, StringComparison.Ordinal) ||
-                existing.ResourceId != operacaoId)
+            if (!string.Equals(existente.HashRequisicao, hashRequisicao, StringComparison.Ordinal) ||
+                existente.RecursoId != operacaoId)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<BaixaEstoqueResultado>.Failure(Errors.IdempotencyConflict);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.ConflitoIdempotencia);
             }
 
-            if (string.Equals(existing.Status, "COMPLETED", StringComparison.Ordinal))
+            if (string.Equals(existente.Status, "COMPLETED", StringComparison.Ordinal))
             {
-                var replay = DeserializeReceipt(
-                    existing.ResponseStatus,
-                    existing.ResponseBody);
-                if (replay.IsFailure)
+                var replay = DesserializarComprovante(
+                    existente.StatusResposta,
+                    existente.CorpoResposta);
+                if (replay.EhFalha)
                 {
-                    await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
+                    await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
                     return replay;
                 }
 
-                await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-                return Result<BaixaEstoqueResultado>.Success(
-                    replay.Value! with { Replayed = true });
+                await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<BaixaEstoqueResultado>.Sucesso(
+                    replay.Valor! with { Reexecutado = true });
             }
 
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<BaixaEstoqueResultado>.Failure(Errors.IdempotencyInProgress);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.IdempotenciaEmAndamento);
         }
 
-        var productIds = itens.Select(item => item.ProdutoId).ToArray();
-        var products = await _dbContext.Produtos
+        var idsProdutos = itens.Select(item => item.ProdutoId).ToArray();
+        var produtos = await _dbContext.Produtos
             .FromSqlInterpolated($"""
                 SELECT *
                 FROM produtos
-                WHERE id = ANY ({productIds})
+                WHERE id = ANY ({idsProdutos})
                   AND deleted_at IS NULL
                 ORDER BY id
                 FOR UPDATE
                 """)
             .IgnoreQueryFilters()
-            .ToListAsync(timeoutToken)
+            .ToListAsync(tokenLimite)
             .ConfigureAwait(false);
 
-        if (products.Count != itens.Count)
+        if (produtos.Count != itens.Count)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<BaixaEstoqueResultado>.Failure(Errors.ProductNotFound);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.ProdutoNaoEncontrado);
         }
 
-        var productsById = products.ToDictionary(product => product.Id);
+        var produtosPorId = produtos.ToDictionary(produto => produto.Id);
         foreach (var item in itens)
         {
-            if (!productsById.TryGetValue(item.ProdutoId, out var product))
+            if (!produtosPorId.TryGetValue(item.ProdutoId, out var produto))
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<BaixaEstoqueResultado>.Failure(Errors.ProductNotFound);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.ProdutoNaoEncontrado);
             }
 
-            if (product.Saldo < item.Quantidade)
+            if (produto.Saldo < item.Quantidade)
             {
-                await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-                return Result<BaixaEstoqueResultado>.Failure(Errors.InsufficientStock);
+                await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+                return Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.SaldoInsuficiente);
             }
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var agora = DateTimeOffset.UtcNow;
         foreach (var item in itens)
         {
-            var product = productsById[item.ProdutoId];
-            product.Saldo -= item.Quantidade;
-            product.Version++;
-            product.UpdatedAt = now;
+            var produto = produtosPorId[item.ProdutoId];
+            produto.Saldo -= item.Quantidade;
+            produto.Versao++;
+            produto.AtualizadoEm = agora;
         }
 
-        await _dbContext.SaveChangesAsync(timeoutToken).ConfigureAwait(false);
+        await _dbContext.SaveChangesAsync(tokenLimite).ConfigureAwait(false);
 
-        var receipt = new BaixaEstoqueResultado(
+        var comprovante = new BaixaEstoqueResultado(
             operacaoId,
-            products
-                .OrderBy(product => product.Id)
-                .Select(product => new BaixaEstoqueItemResultado(
-                    product.Id,
-                    product.Saldo,
-                    product.Version))
+            produtos
+                .OrderBy(produto => produto.Id)
+                .Select(produto => new BaixaEstoqueItemResultado(
+                    produto.Id,
+                    produto.Saldo,
+                    produto.Versao))
                 .ToArray(),
-            Replayed: false);
-        var responseBody = JsonSerializer.Serialize(
-            new StoredReceipt(receipt.OperacaoId, receipt.Itens),
-            JsonOptions);
-        const string responseHeaders = "{}";
+            Reexecutado: false);
+        var corpoResposta = JsonSerializer.Serialize(
+            new ComprovanteArmazenado(comprovante.OperacaoId, comprovante.Itens),
+            OpcoesJson);
+        const string cabecalhosResposta = "{}";
 
-        var completed = await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+        var concluidos = await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE idempotency_keys
             SET status = 'COMPLETED',
                 response_status = 200,
-                response_headers = CAST({responseHeaders} AS jsonb),
-                response_body = CAST({responseBody} AS jsonb),
+                response_headers = CAST({cabecalhosResposta} AS jsonb),
+                response_body = CAST({corpoResposta} AS jsonb),
                 locked_until = NULL,
                 updated_at = clock_timestamp()
-            WHERE scope = {Scope}
-              AND idempotency_key = {idempotencyKey}
-              AND request_hash = {requestHash}
+            WHERE scope = {Escopo}
+              AND idempotency_key = {chaveIdempotencia}
+              AND request_hash = {hashRequisicao}
               AND status = 'PROCESSING';
-            """, timeoutToken).ConfigureAwait(false);
+            """, tokenLimite).ConfigureAwait(false);
 
-        if (completed != 1)
+        if (concluidos != 1)
         {
-            await transaction.RollbackAsync(timeoutToken).ConfigureAwait(false);
-            return Result<BaixaEstoqueResultado>.Failure(
-                Errors.PersistenceInvariantViolation);
+            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
+            return Resultado<BaixaEstoqueResultado>.Falha(
+                ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
-        await transaction.CommitAsync(timeoutToken).ConfigureAwait(false);
-        return Result<BaixaEstoqueResultado>.Success(receipt);
+        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
+        return Resultado<BaixaEstoqueResultado>.Sucesso(comprovante);
     }, cancellationToken);
 
-    private static Result<BaixaEstoqueResultado> DeserializeReceipt(
-        short? responseStatus,
-        string? responseBody)
+    private static Resultado<BaixaEstoqueResultado> DesserializarComprovante(
+        short? statusResposta,
+        string? corpoResposta)
     {
-        if (responseStatus != 200 || string.IsNullOrWhiteSpace(responseBody))
+        if (statusResposta != 200 || string.IsNullOrWhiteSpace(corpoResposta))
         {
-            return Result<BaixaEstoqueResultado>.Failure(
-                Errors.PersistenceInvariantViolation);
+            return Resultado<BaixaEstoqueResultado>.Falha(
+                ErrosDominio.ViolacaoInvariantePersistencia);
         }
 
         try
         {
-            var stored = JsonSerializer.Deserialize<StoredReceipt>(responseBody, JsonOptions);
-            if (stored is null || stored.OperacaoId == Guid.Empty || stored.Itens is null)
+            var armazenado = JsonSerializer.Deserialize<ComprovanteArmazenado>(corpoResposta, OpcoesJson);
+            if (armazenado is null || armazenado.OperacaoId == Guid.Empty || armazenado.Itens is null)
             {
-                return Result<BaixaEstoqueResultado>.Failure(
-                    Errors.PersistenceInvariantViolation);
+                return Resultado<BaixaEstoqueResultado>.Falha(
+                    ErrosDominio.ViolacaoInvariantePersistencia);
             }
 
-            return Result<BaixaEstoqueResultado>.Success(new BaixaEstoqueResultado(
-                stored.OperacaoId,
-                stored.Itens,
-                Replayed: true));
+            return Resultado<BaixaEstoqueResultado>.Sucesso(new BaixaEstoqueResultado(
+                armazenado.OperacaoId,
+                armazenado.Itens,
+                Reexecutado: true));
         }
         catch (JsonException)
         {
-            return Result<BaixaEstoqueResultado>.Failure(
-                Errors.PersistenceInvariantViolation);
+            return Resultado<BaixaEstoqueResultado>.Falha(
+                ErrosDominio.ViolacaoInvariantePersistencia);
         }
     }
 
-    private static async Task<Result<T>> ExecuteAsync<T>(
-        Func<CancellationToken, Task<Result<T>>> operation,
+    private static async Task<Resultado<T>> ExecutarAsync<T>(
+        Func<CancellationToken, Task<Resultado<T>>> operacao,
         CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        using var tempoLimite = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        tempoLimite.CancelAfter(TimeSpan.FromSeconds(TempoLimiteConsultaSegundos));
 
         try
         {
-            return await operation(timeout.Token).ConfigureAwait(false);
+            return await operacao(tempoLimite.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return Result<T>.Failure(Errors.RequestCancelled);
+            return Resultado<T>.Falha(ErrosDominio.RequisicaoCancelada);
         }
         catch (OperationCanceledException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (DbUpdateConcurrencyException)
         {
-            return Result<T>.Failure(Errors.ConcurrentChange);
+            return Resultado<T>.Falha(ErrosDominio.AlteracaoConcorrente);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             (postgres.SqlState == PostgresErrorCodes.QueryCanceled ||
-             postgres.SqlState == LockNotAvailableSqlState))
+             postgres.SqlState == CodigoSqlBloqueioIndisponivel))
         {
-            return Result<T>.Failure(cancellationToken.IsCancellationRequested
-                ? Errors.RequestCancelled
-                : Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(cancellationToken.IsCancellationRequested
+                ? ErrosDominio.RequisicaoCancelada
+                : ErrosDominio.TempoLimiteBanco);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             postgres.SqlState == PostgresErrorCodes.UniqueViolation &&
             string.Equals(
                 postgres.ConstraintName,
                 "ux_idempotency_keys_scope_resource_active",
                 StringComparison.Ordinal))
         {
-            return Result<T>.Failure(Errors.IdempotencyConflict);
+            return Resultado<T>.Falha(ErrosDominio.ConflitoIdempotencia);
         }
-        catch (Exception exception) when (
-            FindPostgresException(exception) is { } postgres &&
+        catch (Exception excecao) when (
+            EncontrarExcecaoPostgres(excecao) is { } postgres &&
             postgres.SqlState is PostgresErrorCodes.CheckViolation or
                 PostgresErrorCodes.UniqueViolation)
         {
-            return Result<T>.Failure(Errors.PersistenceInvariantViolation);
+            return Resultado<T>.Falha(ErrosDominio.ViolacaoInvariantePersistencia);
         }
         catch (TimeoutException)
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
-        catch (NpgsqlException exception) when (ContainsTimeout(exception))
+        catch (NpgsqlException excecao) when (ContemTimeout(excecao))
         {
-            return Result<T>.Failure(Errors.DatabaseTimeout);
+            return Resultado<T>.Falha(ErrosDominio.TempoLimiteBanco);
         }
         catch (NpgsqlException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
         catch (DbUpdateException)
         {
-            return Result<T>.Failure(Errors.DatabaseUnavailable);
+            return Resultado<T>.Falha(ErrosDominio.BancoIndisponivel);
         }
     }
 
-    private static PostgresException? FindPostgresException(Exception exception)
+    private static PostgresException? EncontrarExcecaoPostgres(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is PostgresException postgres)
+            if (atual is PostgresException postgres)
             {
                 return postgres;
             }
@@ -311,11 +311,11 @@ public sealed class EfEstoqueBaixaRepository : IEstoqueBaixaRepository
         return null;
     }
 
-    private static bool ContainsTimeout(Exception exception)
+    private static bool ContemTimeout(Exception excecao)
     {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
+        for (Exception? atual = excecao; atual is not null; atual = atual.InnerException)
         {
-            if (current is TimeoutException)
+            if (atual is TimeoutException)
             {
                 return true;
             }
@@ -324,7 +324,7 @@ public sealed class EfEstoqueBaixaRepository : IEstoqueBaixaRepository
         return false;
     }
 
-    private sealed record StoredReceipt(
+    private sealed record ComprovanteArmazenado(
         Guid OperacaoId,
         IReadOnlyList<BaixaEstoqueItemResultado> Itens);
 }

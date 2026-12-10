@@ -1,174 +1,174 @@
 namespace Faturamento.Domain.Common;
 
-public static class Errors
+public static class ErrosDominio
 {
-    public static readonly Error InvalidInvoiceId = new(
+    public static readonly Erro IdNotaInvalido = new(
         "nota.invalid_id",
         "O identificador da nota fiscal deve ser um UUID válido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidInvoiceNumber = new(
+    public static readonly Erro NumeroNotaInvalido = new(
         "nota.invalid_number",
         "O número da nota fiscal deve ser maior que zero.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidInvoiceStatus = new(
+    public static readonly Erro StatusNotaInvalido = new(
         "nota.invalid_status",
         "O status da nota fiscal é inválido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidInvoiceDates = new(
+    public static readonly Erro DatasNotaInvalidas = new(
         "nota.invalid_dates",
         "As datas da nota fiscal são inconsistentes.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvoiceNotFound = new(
+    public static readonly Erro NotaNaoEncontrada = new(
         "nota.not_found",
         "Nota fiscal não encontrada.",
-        ErrorType.NotFound);
+        TipoErro.NaoEncontrado);
 
-    public static readonly Error InvoiceNotOpen = new(
+    public static readonly Erro NotaNaoAberta = new(
         "nota.not_open",
         "A nota fiscal precisa estar ABERTA para ser impressa.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InvoiceHasNoItems = new(
+    public static readonly Erro NotaSemItens = new(
         "nota.no_items",
         "Adicione ao menos um item antes de imprimir a nota fiscal.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error TooManyInvoiceItems = new(
+    public static readonly Erro LimiteItensNotaExcedido = new(
         "nota.too_many_items",
         "Uma nota fiscal aceita no máximo 100 itens.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error DuplicateItemProduct = new(
+    public static readonly Erro ProdutoDuplicadoNaNota = new(
         "nota.duplicate_product",
         "Cada produto pode aparecer apenas uma vez na nota fiscal.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvoiceClosedImmutable = new(
+    public static readonly Erro NotaFechadaImutavel = new(
         "nota.closed_immutable",
         "Uma nota fiscal FECHADA não pode ser alterada ou excluída.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InvoicePrintInProgress = new(
+    public static readonly Erro ImpressaoNotaEmAndamento = new(
         "nota.print_in_progress",
         "A nota fiscal está sendo impressa e não pode ser alterada neste momento.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InvalidCursor = new(
+    public static readonly Erro CursorInvalido = new(
         "pagination.invalid_cursor",
         "O cursor de paginação é inválido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error ConcurrentInvoiceChange = new(
+    public static readonly Erro AlteracaoConcorrenteNota = new(
         "nota.concurrent_change",
         "A nota fiscal foi alterada por outra operação.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error InvalidItemId = new(
+    public static readonly Erro IdItemInvalido = new(
         "item.invalid_id",
         "O identificador do item deve ser um UUID válido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemInvoiceId = new(
+    public static readonly Erro IdNotaItemInvalido = new(
         "item.invalid_invoice_id",
         "O item deve pertencer a uma nota fiscal válida.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemProductId = new(
+    public static readonly Erro IdProdutoItemInvalido = new(
         "item.invalid_product_id",
         "O item deve referenciar um produto válido.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemProductCode = new(
+    public static readonly Erro CodigoProdutoItemInvalido = new(
         "item.invalid_product_code",
         "O código do produto é obrigatório e deve possuir no máximo 64 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemProductDescription = new(
+    public static readonly Erro DescricaoProdutoItemInvalida = new(
         "item.invalid_product_description",
         "A descrição do produto é obrigatória e deve possuir no máximo 255 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemQuantity = new(
+    public static readonly Erro QuantidadeItemInvalida = new(
         "item.invalid_quantity",
         "A quantidade do item deve ser maior que zero.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidItemDates = new(
+    public static readonly Erro DatasItemInvalidas = new(
         "item.invalid_dates",
         "A data de criação do item é inválida.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error ItemInvoiceMismatch = new(
+    public static readonly Erro ItemOutraNota = new(
         "item.invoice_mismatch",
         "Todos os itens devem pertencer à mesma nota fiscal.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error RequiredIdempotencyKey = new(
+    public static readonly Erro ChaveIdempotenciaObrigatoria = new(
         "idempotency.key_required",
         "O header Idempotency-Key é obrigatório.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error InvalidIdempotencyKey = new(
+    public static readonly Erro ChaveIdempotenciaInvalida = new(
         "idempotency.invalid_key",
         "O header Idempotency-Key deve possuir entre 1 e 255 caracteres.",
-        ErrorType.Validation);
+        TipoErro.Validacao);
 
-    public static readonly Error IdempotencyConflict = new(
+    public static readonly Erro ConflitoIdempotencia = new(
         "idempotency.conflict",
         "A chave de idempotência já foi utilizada para outra requisição.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error IdempotencyInProgress = new(
+    public static readonly Erro IdempotenciaEmAndamento = new(
         "idempotency.in_progress",
         "A impressão desta nota fiscal já está em andamento.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error IdempotencyClaimLost = new(
+    public static readonly Erro ReservaIdempotenciaPerdida = new(
         "idempotency.claim_lost",
         "A reserva da operação expirou; tente novamente com a mesma chave.",
-        ErrorType.Conflict);
+        TipoErro.Conflito);
 
-    public static readonly Error StockUnavailable = new(
+    public static readonly Erro EstoqueIndisponivel = new(
         "estoque.unavailable",
         "O serviço de estoque está temporariamente indisponível. A nota permanece aberta; tente novamente.",
-        ErrorType.DependencyUnavailable);
+        TipoErro.DependenciaIndisponivel);
 
-    public static readonly Error StockTimeout = new(
+    public static readonly Erro TempoLimiteEstoque = new(
         "estoque.timeout",
         "O serviço de estoque demorou para responder. A nota permanece aberta; tente novamente.",
-        ErrorType.DependencyTimeout);
+        TipoErro.TempoLimiteDependencia);
 
-    public static readonly Error InsufficientStock = new(
+    public static readonly Erro SaldoInsuficiente = new(
         "estoque.insufficient_stock",
         "Não há saldo suficiente para todos os itens da nota fiscal.",
-        ErrorType.InsufficientStock);
+        TipoErro.SaldoInsuficiente);
 
-    public static readonly Error StockProductNotFound = new(
+    public static readonly Erro ProdutoEstoqueNaoEncontrado = new(
         "estoque.product_not_found",
         "Um ou mais produtos não existem ou não estão ativos no estoque.",
-        ErrorType.NotFound);
+        TipoErro.NaoEncontrado);
 
-    public static readonly Error DatabaseUnavailable = new(
+    public static readonly Erro BancoIndisponivel = new(
         "database.unavailable",
         "O banco de dados está temporariamente indisponível.",
-        ErrorType.DependencyUnavailable);
+        TipoErro.DependenciaIndisponivel);
 
-    public static readonly Error DatabaseTimeout = new(
+    public static readonly Erro TempoLimiteBanco = new(
         "database.timeout",
         "A operação no banco de dados excedeu o tempo limite.",
-        ErrorType.DependencyTimeout);
+        TipoErro.TempoLimiteDependencia);
 
-    public static readonly Error RequestCancelled = new(
+    public static readonly Erro RequisicaoCancelada = new(
         "request.cancelled",
         "A operação foi cancelada pelo cliente.",
-        ErrorType.Cancelled);
+        TipoErro.Cancelado);
 
-    public static readonly Error PersistenceInvariantViolation = new(
+    public static readonly Erro ViolacaoInvariantePersistencia = new(
         "database.invalid_data",
         "O banco de dados retornou dados incompatíveis com o domínio.",
-        ErrorType.Unexpected);
+        TipoErro.Inesperado);
 }
