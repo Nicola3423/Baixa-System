@@ -35,7 +35,7 @@ jobs:
           exit-code: "0"
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-weekly-repository.sarif
           category: trivy-weekly-repository
@@ -107,7 +107,7 @@ jobs:
           exit-code: "0"
       - name: Upload image SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-weekly-${{ matrix.service }}.sarif
           category: trivy-weekly-image-${{ matrix.service }}
