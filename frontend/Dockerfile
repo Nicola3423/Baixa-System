@@ -17,7 +17,8 @@ ARG ANGULAR_CONFIGURATION=production
 COPY . .
 RUN npm run build -- --configuration "${ANGULAR_CONFIGURATION}"
 
-FROM nginx:1.27-alpine AS production
+FROM nginx:1.30-alpine AS production
+RUN apk update && apk upgrade --no-cache
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY --from=build --chown=nginx:nginx /app/dist/frontend/browser/ /usr/share/nginx/html/
 USER nginx

@@ -101,9 +101,9 @@ Os serviços são stateless quanto a sessão e estado de negócio. Idempotência
 | Redis | StackExchange.Redis 2.8.24; readiness degradada se indisponível |
 | Resiliência | Polly 8.7.0: timeout, retry exponencial e circuit breaker |
 | Observabilidade | logs JSON, `X-Correlation-ID`, OpenTelemetry, Prometheus e Grafana |
-| Containers | Docker multi-stage, runtime .NET chiseled sem shell e usuário UID 10001 |
+| Containers | Docker multi-stage, runtime `aspnet:8.0-noble` com pacotes de segurança atualizados, `nginx:1.30-alpine` e usuário não-root (UID 10001 / `nginx`) |
 
-O frontend nasceu no scaffold Angular 17, mas foi atualizado porque a árvore antiga apresentava 10 vulnerabilidades `HIGH` sem correção segura dentro daquela major; o requisito aceita Angular 17+. A versão final fixa Angular `20.3.28`, CLI/build `20.3.34`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` em flat config e TypeScript `5.9.3`. A auditoria completa e a de dependências de produção retornam zero vulnerabilidades.
+O frontend nasceu no scaffold Angular 17, mas foi atualizado porque a árvore antiga apresentava 10 vulnerabilidades `HIGH` sem correção segura dentro daquela major; o requisito aceita Angular 17+. A versão final fixa Angular `20.3.36`, CLI/build `20.3.43`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` em flat config e TypeScript `5.9.3`. A auditoria de dependências de produção (`npm audit --omit=dev`) retorna zero vulnerabilidades.
 
 Validação frontend final: lint aprovado, `70/70` testes, cobertura global de `97,88%` em linhas (`416/425`), `90,57%` em branches (`173/191`), `100%` em funções (`165/165`) e builds `production`, `staging` e `docker` aprovados (sem segredo/banner de desenvolvimento nos bundles publicados). Esses são resultados locais; não significam que um workflow remoto ou deploy tenha sido executado.
 

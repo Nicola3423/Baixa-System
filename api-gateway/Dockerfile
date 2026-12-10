@@ -1,5 +1,10 @@
 # syntax=docker/dockerfile:1.7
-FROM nginx:1.27-alpine
+FROM nginx:1.30-alpine
+
+RUN apk update \
+    && apk upgrade --no-cache \
+    && mkdir -p /tmp/nginx \
+    && chown -R nginx:nginx /tmp/nginx
 
 # A imagem oficial processa templates antes de iniciar o nginx. O filtro evita
 # que variáveis nativas do nginx (como $request_id) sejam substituídas.

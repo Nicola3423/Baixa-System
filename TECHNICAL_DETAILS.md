@@ -81,8 +81,8 @@ O scaffold original usava Angular 17. A árvore apresentava 10 achados `HIGH` no
 
 | Pacote/runtime | Versão final |
 |---|---:|
-| Angular core/common/forms/router/compiler/animations | `20.3.28` |
-| Angular CLI / build-angular | `20.3.34` |
+| Angular core/common/forms/router/compiler/animations | `20.3.36` |
+| Angular CLI / build-angular | `20.3.43` |
 | Angular Material / CDK | `20.2.14` |
 | Angular ESLint | `20.7.0` |
 | ESLint, flat config | `9.39.5` |
@@ -453,7 +453,7 @@ O exporter OTLP é opcional, mas não existe Collector/Tempo/Jaeger no Compose p
 
 ### Liveness e readiness
 
-- `/health`: somente processo; não consulta rede/DB e serve ao `HEALTHCHECK` binário da imagem chiseled.
+- `/health`: somente processo; não consulta rede/DB e serve ao `HEALTHCHECK` binário da imagem de runtime.
 - `/ready`: checks PostgreSQL/Redis em paralelo, deadline 5 s. PostgreSQL falho retorna `503` RFC 7807; somente Redis falho retorna `200` com `status=degraded`.
 - `/metrics`: scrape Prometheus protegido por `X-Gateway-Token`; o profile local fornece o segredo ao Prometheus por config do Compose.
 
@@ -469,7 +469,7 @@ O rate limit usa memória local do worker/instância. Com múltiplas réplicas d
 
 ### Containers
 
-- APIs: build/publish multi-stage no SDK 8 e runtime `aspnet:8.0-noble-chiseled`, sem shell/package manager, UID 10001 e healthcheck pelo próprio binário;
+- APIs: build/publish multi-stage no SDK 8 e runtime `aspnet:8.0-noble` com `apt-get dist-upgrade` para patches de segurança (ex.: `libc6`), UID 10001 e healthcheck pelo próprio binário;
 - frontend: `node:20.19-alpine` para dependencies/build, target `dev` com hot reload e nginx não-root na produção, gzip, SPA fallback e headers;
 - gateway: nginx não-root, template materializado em `/tmp`, healthcheck e config testada com `nginx -t`;
 - migrações: imagens/jobs separados localmente; no Fly, executáveis entram na imagem e rodam em `release_command`.
@@ -565,6 +565,6 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 10. SLOs e dashboards existem como objetivos/visualização local, mas não há Alertmanager, on-call, histórico de produção ou evidência de SLO medido.
 11. Staging e produção possuem workflows separados e secrets isolados, mas nenhum run/deploy foi comprovado; os hosts configurados não devem ser apresentados como ambientes ativos.
 12. A opção de inteligência artificial era diferencial opcional e não foi implementada, evitando custo/risco fora do núcleo fiscal.
-13. O runtime .NET chiseled é menor e sem shell, porém o objetivo antigo de imagem Go abaixo de 20 MB não se aplica diretamente; os tamanhos finais não foram medidos porque o daemon Docker local estava indisponível.
+13. O runtime .NET `8.0-noble` atualizado mantém patches de segurança do SO após o fim do suporte oficial de imagens chiseled do .NET 8, porém o objetivo antigo de imagem Go abaixo de 20 MB não se aplica diretamente; os tamanhos finais não foram medidos porque o daemon Docker local estava indisponível.
 14. A recuperação de uma claim `PROCESSING` com lease vencido/liberado depende de repetir a impressão; ainda não há reconciler/outbox em background para concluir sagas abandonadas automaticamente. Ignorar apenas `locked_until` em update/delete seria inseguro, pois a baixa remota pode já ter sido confirmada.
 15. O `vercel.json` é compartilhado e sua CSP permite os gateways de produção e staging no `connect-src`; o build escolhe apenas um endpoint e os secrets são isolados, mas configurações de header por projeto/domínio reduziriam ainda mais a comunicação cross-environment.

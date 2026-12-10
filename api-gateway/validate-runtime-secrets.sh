@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+mkdir -p /tmp/nginx
+
 gateway_token="${GATEWAY_SERVICE_TOKEN:-}"
 if [ "${#gateway_token}" -lt 32 ]; then
   echo "GATEWAY_SERVICE_TOKEN is required and must contain at least 32 characters." >&2

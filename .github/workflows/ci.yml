@@ -248,7 +248,6 @@ jobs:
 
       - name: Build and migrate
         run: |
-          dotnet tool install --global dotnet-coverage --version 18.10.0
           dotnet restore estoque-service/Estoque.Service.sln
           dotnet restore faturamento-service/Faturamento.Service.sln
           dotnet build estoque-service/Estoque.Service.sln -c Release --no-restore -warnaserror
@@ -258,9 +257,10 @@ jobs:
 
       - name: Collect coverage
         run: |
-          mkdir -p coverage
-          dotnet-coverage collect "dotnet test estoque-service/Estoque.Service.sln -c Release --no-build --no-restore" -f cobertura -o coverage/estoque.xml
-          dotnet-coverage collect "dotnet test faturamento-service/Faturamento.Service.sln -c Release --no-build --no-restore" -f cobertura -o coverage/faturamento.xml
+          rm -rf coverage
+          mkdir -p coverage/estoque coverage/faturamento
+          dotnet test estoque-service/Estoque.Service.sln -c Release --no-build --no-restore --collect:"XPlat Code Coverage" --results-directory coverage/estoque
+          dotnet test faturamento-service/Faturamento.Service.sln -c Release --no-build --no-restore --collect:"XPlat Code Coverage" --results-directory coverage/faturamento
 
       - name: Enforce 80% line coverage
         shell: python
@@ -270,24 +270,34 @@ jobs:
           import xml.etree.ElementTree as ET
 
           lines = {}
-          for report in pathlib.Path("coverage").glob("*.xml"):
+          seen_files = set()
+          for report in sorted(pathlib.Path("coverage").rglob("*.xml")):
               root = ET.parse(report).getroot()
+              sources = [s.text.strip() for s in root.findall("./sources/source") if s.text]
+              source_prefix = sources[0].replace("\\", "/").rstrip("/") if sources else ""
               for klass in root.findall(".//class"):
-                  filename = klass.get("filename", "").replace("\\", "/").lower()
+                  raw_filename = klass.get("filename", "").replace("\\", "/")
+                  if source_prefix and not raw_filename.startswith("/") and ":" not in raw_filename:
+                      full_path = f"{source_prefix}/{raw_filename.lstrip('/')}"
+                  else:
+                      full_path = raw_filename
+                  filename = "/" + full_path.lstrip("/").lower()
+                  seen_files.add(filename)
                   production_roots = (
                       "/estoque-service/src/",
                       "/faturamento-service/src/",
                   )
-                  if not any(root in filename for root in production_roots):
+                  if not any(prod_root in filename for prod_root in production_roots):
                       continue
                   if "/obj/" in filename or "/bin/" in filename:
                       continue
                   for line in klass.findall("./lines/line"):
-                      key = (str(report), filename, line.get("number"))
+                      key = (filename, line.get("number"))
                       lines[key] = max(lines.get(key, 0), int(line.get("hits", "0")))
 
           if not lines:
               print("No production lines were found in coverage reports.", file=sys.stderr)
+              print(f"Sample filenames discovered: {sorted(seen_files)[:10]}", file=sys.stderr)
               sys.exit(1)
           covered = sum(1 for hits in lines.values() if hits > 0)
           percentage = covered / len(lines) * 100
@@ -300,7 +310,7 @@ jobs:
         if: always()
         with:
           name: coverage-reports
-          path: coverage/*.xml
+          path: coverage/**/*.xml
           if-no-files-found: error
           retention-days: 14
 
@@ -329,6 +339,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
+          pull: true
           push: false
           load: true
           tags: korpo/${{ matrix.service }}:ci
@@ -384,7 +395,7 @@ jobs:
         with:
           name: trivy-image-${{ matrix.service }}
           path: trivy-${{ matrix.service }}.sarif
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
   security:

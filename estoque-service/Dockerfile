@@ -21,8 +21,11 @@ RUN dotnet publish src/Estoque.Api/Estoque.Api.csproj \
       -o /out/migrations -p:PublishSingleFile=true \
       -p:DebugType=None -p:DebugSymbols=false -p:InvariantGlobalization=true
 
-# A imagem chiseled não contém shell nem gerenciador de pacotes.
-FROM mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled AS runtime
+# Atualiza pacotes de segurança da base Ubuntu 24.04 (ex.: libc6) mantendo usuário não-root.
+FROM mcr.microsoft.com/dotnet/aspnet:8.0-noble AS runtime
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
