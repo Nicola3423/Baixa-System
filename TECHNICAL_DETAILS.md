@@ -1,12 +1,14 @@
 # Detalhes técnicos e atendimento aos requisitos
 
-Este documento descreve o código que existe no monorepo e explicita as divergências deliberadas. O contexto inicial citava Go, Gin, `pgxpool`, `gobreaker`, `slog`, Goose e Go Modules; solicitações posteriores mudaram a implementação para .NET. A solução final usa ASP.NET Core 8 e equivalentes nativos da stack C#, sem afirmar bibliotecas Go inexistentes.
+Este documento descreve o código que existe no monorepo, explicita as divergências deliberadas e especifica a arquitetura alvo aprovada para a evolução de mensageria assíncrona e observabilidade completa. O contexto inicial citava Go, Gin, `pgxpool`, `gobreaker`, `slog`, Goose e Go Modules; solicitações posteriores mudaram a implementação para .NET. A solução final usa ASP.NET Core 8 e equivalentes nativos da stack C#, sem afirmar bibliotecas Go inexistentes.
+
+> Estado da evolução híbrida *(especificação alvo)*: toda a camada síncrona (HTTP + Polly, idempotência PostgreSQL, EF Core Migrations, OpenTelemetry, Prometheus e Grafana base) já está implementada e validada. As seções marcadas com *(alvo)* detalham a especificação aprovada para **RabbitMQ (`RabbitMQ.Client` nativo, Outbox/Inbox, retry TTL, timeouts, DLQ e reconciliação)** e **observabilidade expandida (Jaeger OTLP local, propagação W3C nas filas, `rabbitmq_prometheus` e dashboards de mensageria)**, pronta para a fase de implementação no código.
 
 ## Visão geral da solução
 
-O frontend Angular 20.3 é uma SPA standalone com lazy loading por rota. Estoque e faturamento são serviços ASP.NET Core 8 independentes, cada um dividido em Domain, Application, Infrastructure e API e proprietário de seu banco PostgreSQL. Toda chamada do browser passa pelo API Gateway. Redis é uma soft dependency operacional; a indisponibilidade dele não bloqueia o negócio nem torna a API unready se o PostgreSQL estiver disponível.
+O frontend Angular 20.3 é uma SPA standalone com lazy loading por rota. Estoque e faturamento são serviços ASP.NET Core 8 independentes, cada um dividido em Domain, Application, Infrastructure e API e proprietário de seu banco PostgreSQL. Toda chamada do browser passa pelo API Gateway. Redis é uma soft dependency operacional; a indisponibilidade dele não bloqueia o negócio nem torna a API unready se o PostgreSQL estiver disponível. Na evolução híbrida *(alvo)*, o RabbitMQ complementa o HTTP síncrono com filas duráveis respaldadas por Transactional Outbox/Inbox no PostgreSQL, mantendo degradação segura quando o broker está temporariamente fora do ar.
 
-O fluxo crítico de impressão é:
+O fluxo crítico síncrono de impressão (preservado) é:
 
 ```text
 POST gateway /api/notas/{id}/imprimir
@@ -24,7 +26,31 @@ POST estoque /api/internal/estoque/baixas
         ▼
 TX estoque: idempotência + FOR UPDATE ordenado + baixa atômica
         ▼
-TX curta faturamento: ABERTA → FECHADA + resposta idempotente
+TX curta faturamento: ABERTA → FECHADA + resposta idempotente (+ evento Outbox)
+```
+
+O fluxo assíncrono via RabbitMQ *(alvo)* complementa o desenho acima sem quebrar contratos síncronos:
+
+```text
+POST gateway /api/notas/{id}/imprimir-async
+        │ JWT + Idempotency-Key + X-Correlation-ID + traceparent
+        ▼
+TX curta faturamento: reserva claim PROCESSING + valida NF ABERTA/itens
+        │ + grava `faturamento.baixa.solicitada` em `outbox_messages`
+        ▼ responde imediatamente 202 Accepted
+OutboxPublisherWorker (FOR UPDATE SKIP LOCKED + Publisher Confirms)
+        │ exchange `korpo.events` → fila `estoque.baixa.solicitada`
+        ▼
+BaixaEstoqueSolicitadaConsumer (prefetch 10, timeout 10s, ACK manual)
+        │ TX estoque: Inbox (`message_id`) + baixa atômica (`nf-impressao:{notaId}`)
+        │ + grava `estoque.baixa.confirmada` ou `estoque.baixa.rejeitada` em `outbox_messages`
+        ▼
+OutboxPublisherWorker (estoque) → exchange `korpo.events` → fila `faturamento.baixa.resultado`
+        ▼
+ResultadoBaixaConsumer (ACK manual + Inbox)
+        │ TX curta faturamento:
+        │   confirmada → ABERTA → FECHADA + claim COMPLETED + Outbox `faturamento.nota.fechada`
+        │   rejeitada  → mantém ABERTA + claim FAILED (com errorCode/motivo)
 ```
 
 ## Decisões de stack e organização
@@ -176,10 +202,11 @@ Angular Material foi escolhido por acessibilidade, consistência, integração c
 | ASP.NET Core 8 | Controllers, auth, DI, middleware, health e Problem Details |
 | EF Core + Npgsql provider | CRUD/listagem dos dois serviços, baixa de estoque e queries LINQ |
 | Npgsql 8.0.9 | provider, pool compartilhado, probes e SQL operacional especializado |
-| Polly 8.7.0 | timeout, retry e circuit breaker do estoque |
+| Polly 8.7.0 | timeout, retry e circuit breaker do estoque (e políticas de resiliência de publicação) |
+| RabbitMQ.Client *(alvo)* | cliente AMQP nativo assíncrono para Outbox publisher, consumers, Publisher Confirms, ACK manual, retry TTL e DLQ |
 | StackExchange.Redis | conexão lazy e probe Redis |
 | EF Core Migrations 8 + Npgsql | migrations versionadas, model snapshot e DDL PostgreSQL explícito |
-| OpenTelemetry | instrumentação ASP.NET, HttpClient e Npgsql; Prometheus e OTLP opcional |
+| OpenTelemetry | instrumentação ASP.NET, HttpClient, Npgsql e `ActivitySource` de mensageria; Prometheus e OTLP (Jaeger) |
 
 Dependências backend são pinadas em `PackageReference` dentro dos `.csproj`; as soluções `.sln` agregam build/test. O frontend usa `package-lock.json` e CI com `npm ci`. Dependabot verifica NuGet, npm, Docker e GitHub Actions semanalmente.
 
@@ -380,6 +407,47 @@ O faturamento deriva `nf-impressao:{notaId}` e usa a nota como `operacaoId`. O e
 
 Essa estratégia fecha a janela entre commit do estoque e commit posterior do faturamento sem 2PC. Resultados têm retenção lógica de 24 horas; uma chave expirada é removida ao ser reutilizada. O índice de `expires_at` prepara limpeza em lote, mas o repositório ainda não agenda um job global: chaves antigas nunca reutilizadas permanecem até uma rotina operacional de retenção.
 
+## Mensageria assíncrona (RabbitMQ), Outbox e Inbox *(especificação alvo)*
+
+### Modelo híbrido e escolha de `RabbitMQ.Client` nativo
+
+A mensageria assíncrona é adicionada em modo **híbrido**, mantendo os endpoints HTTP síncronos (`POST /api/notas/{id}/imprimir` e `POST /api/internal/produtos/resolver`) intactos enquanto habilita comunicação desacoplada por fila (`POST /api/notas/{id}/imprimir-async`, reconciliação de sagas interrompidas e eventos de domínio).
+
+Optou-se por **`RabbitMQ.Client` nativo** com componentes explícitos de Outbox, Inbox, retry TTL, DLQ e `ActivitySource` (em vez de um framework opinativo como MassTransit) pelo mesmo princípio arquitetural já aplicado ao resto do repositório: topologia 100% explícita, controle direto de transações PostgreSQL (`FOR UPDATE SKIP LOCKED`), visibilidade total de métricas/headers/timeouts, menor superfície de dependências e ausência de abstrações opacas.
+
+### Topologia AMQP e contrato de mensagens
+
+- **Exchanges duráveis:**
+  - `korpo.events` (`topic`): publica comandos e eventos (`faturamento.baixa.solicitada`, `faturamento.nota.fechada`, `estoque.baixa.confirmada`, `estoque.baixa.rejeitada`, `estoque.produto.criado`, `estoque.produto.atualizado`, `estoque.produto.removido`).
+  - `korpo.retry` (`direct`): encaminha entregas transitórias para filas de delay com `x-message-ttl` e `x-dead-letter-exchange` apontando de volta para a fila de origem.
+  - `korpo.dlx` (`direct`): recebe mensagens após esgotamento de retries ou erro de contrato/desserialização (*poison messages*).
+- **Filas duráveis e bindings:**
+  - `estoque.baixa.solicitada` (`faturamento.baixa.solicitada`) → retries `.retry.1s` (`1000 ms`), `.retry.5s` (`5000 ms`), `.retry.30s` (`30000 ms`) → DLQ `estoque.baixa.solicitada.dlq`.
+  - `faturamento.baixa.resultado` (`estoque.baixa.confirmada`, `estoque.baixa.rejeitada`) → retries `.retry.1s`, `.retry.5s`, `.retry.30s` → DLQ `faturamento.baixa.resultado.dlq`.
+- **Propriedades e headers AMQP obrigatórios:** `MessageId` (UUID do registro Outbox), `ContentType = application/json`, `DeliveryMode = Persistent`, `Timestamp`, `CorrelationId`, `Type` (`event_type`), além dos headers `X-Correlation-ID`, `traceparent`, `tracestate`, `x-retry-count` e (quando enviado para DLQ) `x-death-reason` e `x-original-routing-key`.
+
+### Transactional Outbox e Idempotent Consumer (Inbox)
+
+Novas EF Core Migrations adicionam duas tabelas em **ambos** os bancos (`estoque_db` e `faturamento_db`), com índices criados via `CREATE INDEX CONCURRENTLY` (`suppressTransaction: true`):
+
+- **`outbox_messages`**: `id (UUID PK)`, `event_type`, `routing_key`, `aggregate_id`, `payload (JSONB)`, `correlation_id`, `traceparent`, `tracestate`, `status (PENDING | PUBLISHED | FAILED)`, `attempts`, `next_attempt_at`, `created_at`, `published_at`, `last_error`.
+  - Índice parcial em `(next_attempt_at, created_at) WHERE status = 'PENDING'` garante leitura eficiente sem varredura da tabela histórica.
+  - O `OutboxPublisherWorker` consulta lotes com `SELECT ... FOR UPDATE SKIP LOCKED`, permitindo múltiplas réplicas concorrentes sem duplicação de envio, publica com **Publisher Confirms** e timeout de `5 s`, e aplica backoff exponencial em `next_attempt_at` se o broker estiver inacessível.
+- **`inbox_messages`**: `message_id (UUID PK)`, `consumer`, `event_type`, `correlation_id`, `received_at`, `processed_at`.
+  - Inserida na mesma transação local da regra de negócio do consumidor (`INSERT ... ON CONFLICT (message_id) DO NOTHING`). Se o `message_id` já existir, a entrega duplicada é contabilizada como `duplicate` na métrica de consumo e confirmada com `BasicAck` sem reexecutar efeitos colaterais.
+  - No `estoque-service`, a chave de negócio `nf-impressao:{notaId}` na tabela `idempotency_keys` permanece como segunda barreira de idempotência, unificando a proteção entre os caminhos síncrono HTTP e assíncrono RabbitMQ.
+
+### Timeouts, retry escalonado, DLQ, escalabilidade e reconciliação
+
+- **Timeouts:** `5 s` na conexão/publicação AMQP; `10 s` por mensagem nos consumers (via `CancellationTokenSource` vinculado ao shutdown gracioso da aplicação); e o mesmo limite de `5 s` por operação no PostgreSQL.
+- **Classificação de falhas no consumer:**
+  - *Falha de negócio determinística* (ex.: saldo insuficiente `422`, produto inexistente/apagado `404`, validação `400`): **não** sofre retry nem vai para DLQ; gera evento `estoque.baixa.rejeitada` no Outbox do estoque na mesma transação e confirma `BasicAck`.
+  - *Falha transitória* (PostgreSQL indisponível, deadlock, timeout): incrementa `x-retry-count` e republica na próxima fila de delay (`1 s` → `5 s` → `30 s`), confirmando a mensagem original apenas após Publisher Confirm na fila de retry.
+  - *Poison message* (JSON inválido, schema incompatível) ou *retries esgotados* (`x-retry-count >= RABBITMQ_MAX_RETRIES`): encaminha imediatamente para `korpo.dlx` → `*.dlq` com metadados de diagnóstico e incrementa `korp.messaging.dlq`.
+- **Escalabilidade:** cada consumidor opera em modo *competing consumers* com `BasicQos(prefetchCount: 10)` configurável via `RABBITMQ_PREFETCH_COUNT`, limitando uso de memória/pool de conexões PostgreSQL (`MaxPoolSize=5`) sob rajadas.
+- **Reconciliação automática:** falhas ambíguas na impressão síncrona que mantêm claim `PROCESSING` com lease liberado passam a poder ser reconciliadas pelo fluxo assíncrono via Outbox (`faturamento.baixa.solicitada`), endereçando a janela descrita anteriormente sem exigir intervenção manual.
+- **Degradação graciosa:** se o RabbitMQ cair, o Outbox continua gravando no PostgreSQL sem perda de eventos e `/ready` sinaliza `200 degraded` (`rabbitmq: degraded`), preservando a disponibilidade das rotas HTTP enquanto o broker se recupera.
+
 ## Banco, migrations e performance
 
 ### Schema e índices
@@ -437,24 +505,35 @@ O cenário degradado de impressão possui budget próprio de aproximadamente 13,
 
 As APIs usam JSON Console, timestamp UTC, nível, mensagem estruturada e scopes com `Service`/`CorrelationId`. O middleware registra método, path, status, duração, trace ID e cancelamento. O gateway emite access log JSON com timestamp, cliente, método, URI, status, tempo de request/upstream e correlação.
 
-O frontend gera `X-Correlation-ID`; gateway valida ou substitui; faturamento propaga o mesmo valor ao estoque. O ID também entra como tag `correlation.id` no `Activity`. Valores de alta sensibilidade — JWT, service token, idempotency key, payload e connection string — não são logados.
+O frontend gera `X-Correlation-ID`; gateway valida ou substitui; faturamento propaga o mesmo valor ao estoque por HTTP e, na camada assíncrona *(alvo)*, persiste-o em `outbox_messages` e propaga nos headers AMQP até os consumers. Os workers de Outbox e consumo emitem logs estruturados com `CorrelationId`, `TraceId`, `MessageId`, `RoutingKey`, `Queue`, `Attempt` e `DurationMs`. O ID também entra como tag `correlation.id` no `Activity`. Valores de alta sensibilidade — JWT, service token, idempotency key, payload de negócio, senha AMQP e connection string — não são logados.
 
-### OpenTelemetry, Prometheus e Grafana
+### OpenTelemetry, Prometheus, Grafana e Jaeger
 
-Ambas APIs registram instrumentação OpenTelemetry para ASP.NET Core, HttpClient e Npgsql e expõem `/metrics` via Prometheus. Quando `OTEL_EXPORTER_OTLP_ENDPOINT` contém uma URL HTTP(S) válida, traces e métricas também são exportados por OTLP. O faturamento adiciona:
+Ambas APIs registram instrumentação OpenTelemetry para ASP.NET Core, HttpClient e Npgsql e expõem `/metrics` via Prometheus. Quando `OTEL_EXPORTER_OTLP_ENDPOINT` contém uma URL HTTP(S) válida, traces e métricas também são exportados por OTLP. O faturamento já adiciona:
 
 - contador `korp.faturamento.stock.retry`;
 - contador `korp.faturamento.circuit_breaker.transition`;
 - gauge `korp.faturamento.circuit_breaker.state` (`0=closed`, `1=open`, `2=half-open`, `3=isolated`).
 
-O exporter normaliza os nomes para o formato Prometheus. O profile `observability` coleta a cada 15 segundos e provisiona Grafana com disponibilidade dos dois serviços, p99 HTTP, taxa 5xx, retries/transições e estado do breaker. Não há alertmanager configurado.
+Na evolução de mensageria e tracing *(alvo)*, ambos os serviços adicionam:
 
-O exporter OTLP é opcional, mas não existe Collector/Tempo/Jaeger no Compose padrão. Sem `OTEL_EXPORTER_OTLP_ENDPOINT`, a correlação por logs/header é a ferramenta ponta a ponta imediatamente utilizável; com um collector externo configurado, os spans já instrumentados podem ser visualizados.
+- `ActivitySource` `Korp.Messaging` com spans `ActivityKind.Producer` (publicação do Outbox) e `ActivityKind.Consumer` (consumo RabbitMQ), seguindo convenções semânticas OpenTelemetry (`messaging.system=rabbitmq`, `messaging.destination.name`, `messaging.message.id`, `messaging.operation.type`) e propagação W3C (`traceparent`/`tracestate`) entre HTTP → PostgreSQL Outbox → headers AMQP → Consumers;
+- medidor `Korp.Messaging` expondo:
+  - `korp.messaging.published` (counter por `event_type`, `outcome`);
+  - `korp.messaging.consumed` (counter por `queue`, `event_type`, `outcome`: `ack`, `duplicate`, `retry`, `dlq`);
+  - `korp.messaging.processing.duration` (histogram em segundos por `queue`, `event_type`);
+  - `korp.messaging.outbox.pending` (observable gauge do backlog pendente);
+  - `korp.messaging.dlq` (counter por `queue`, `reason`).
+- coleta do plugin `rabbitmq_prometheus` (`:15692`) no Prometheus (`job_name: rabbitmq`) para monitorar profundidade de filas, mensagens prontas/unacked, taxas de publish/deliver/ack e filas DLQ;
+- container **Jaeger** no profile `observability` do Compose (`:4317` OTLP gRPC, `:4318` OTLP HTTP, `:16686` UI), configurando `OTEL_EXPORTER_OTLP_ENDPOINT` automaticamente para traces ponta a ponta sem depender de infraestrutura externa;
+- novos painéis provisionados no Grafana para saúde da mensageria, backlog do Outbox, taxa de retry/DLQ e latência p99 de processamento assíncrono.
+
+O exporter normaliza os nomes para o formato Prometheus. O profile `observability` coleta a cada 15 segundos e provisiona Grafana com disponibilidade dos dois serviços, p99 HTTP, taxa 5xx, retries/transições, estado do breaker e (na etapa de código) métricas de RabbitMQ/Outbox/DLQ. Não há Alertmanager configurado.
 
 ### Liveness e readiness
 
 - `/health`: somente processo; não consulta rede/DB e serve ao `HEALTHCHECK` binário da imagem de runtime.
-- `/ready`: checks PostgreSQL/Redis em paralelo, deadline 5 s. PostgreSQL falho retorna `503` RFC 7807; somente Redis falho retorna `200` com `status=degraded`.
+- `/ready`: checks PostgreSQL, Redis e RabbitMQ *(alvo)* em paralelo, deadline 5 s. PostgreSQL falho retorna `503` RFC 7807; somente Redis e/ou RabbitMQ falho retorna `200` com `status=degraded`, pois o PostgreSQL continua garantindo consistência e o Transactional Outbox absorve eventos até o retorno do broker.
 - `/metrics`: scrape Prometheus protegido por `X-Gateway-Token`; o profile local fornece o segredo ao Prometheus por config do Compose.
 
 Redis não guarda estado de idempotência nem é cache de negócio nesta versão; por isso a degradação é segura. Se cache de saldo for adicionado, deve ser cache-aside com TTL e invalidação após toda mutação, mantendo PostgreSQL como source of truth.
@@ -517,6 +596,7 @@ A estratégia compatível é GitHub Flow: branch curta → pull request → CI/r
 | estoque-service | uma máquina sempre iniciada (`min=1`) | breaker no faturamento, idempotência e readiness | 2+ réplicas e capacidade por zona/região |
 | faturamento-service | uma máquina sempre iniciada (`min=1`) | stateless, idempotência persistida e readiness | 2+ réplicas e teste de concorrência multi-instância |
 | Redis | instância externa | soft dependency, startup lazy e readiness degraded | serviço HA se passar a guardar cache relevante |
+| RabbitMQ *(alvo)* | nó único local / instância gerenciada | Transactional Outbox no PostgreSQL, Publisher Confirms, ACK manual, DLQ e readiness degraded | cluster multi-nó com quorum queues, TLS (`amqps://`) e alertas de profundidade de fila/DLQ |
 | DNS/service discovery | Fly `.internal` | resolver dinâmico do gateway com TTL 10 s; retry do cliente interno para transitórios | monitoramento DNS/multi-região e alerta por erro de resolução |
 | CI/CD credentials | secrets GitHub/Fly/Vercel | nenhum segredo no repositório | rotação, OIDC onde suportado e menor privilégio |
 
@@ -529,6 +609,8 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 | Microsserviços e DB por serviço | autonomia, isolamento e deploy independente | consistência distribuída e mais operação | snapshots, IDs sem FK cruzada, idempotência e transações locais |
 | Gateway obrigatório | uma entrada para JWT/CORS/rate/headers; backend rejeita bypass direto | latência, subrequest, novo componente crítico e segredo adicional | credencial gateway→API rotacionável, healthcheck, stateless e auth separado por domínio |
 | HTTP síncrono faturamento → estoque | confirmação imediata e fluxo simples | acoplamento de disponibilidade/latência | timeout, retry, breaker e `503` recuperável |
+| Mensageria híbrida com RabbitMQ *(alvo)* | desacoplamento temporal, amortecimento de pico, reconciliação automática e eventos de domínio sem quebrar contratos HTTP | consistência eventual no caminho async, mais infraestrutura (broker + Outbox/Inbox) | Transactional Outbox (`FOR UPDATE SKIP LOCKED`), Inbox por `message_id`, retry escalonado (`1s`/`5s`/`30s`), DLQ e degradação segura |
+| `RabbitMQ.Client` nativo *(alvo)* | topologia explícita, controle total de ACK/TTL/DLQ/timeouts/métricas e alinhamento ao estilo do repo | mais código de infraestrutura que MassTransit | abstração limpa e testável por unidade e integração com broker real |
 | EF Core nos dois serviços | LINQ produtivo, queries tipadas e uma unidade de persistência consistente | tracking/tradução pode ocultar SQL | `AsNoTracking`, `ExecuteUpdateAsync`, SQL inspecionável e testes PostgreSQL |
 | SQL relacional via EF no lote de estoque | mantém locks/idempotência explícitos sem um segundo mecanismo de repositório | parte do fluxo não cabe no LINQ portável | parâmetros interpolados pelo provider, transação curta e integration tests |
 | Npgsql direto somente em infraestrutura especializada | advisory lock, probes e impressão já auditada | duas APIs de acesso no faturamento | encapsulamento por repositório/manager e testes de integração |
@@ -549,7 +631,7 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 | JWT HS256 | simples e stateless | segredo compartilhado e revogação difícil | issuer/audience/algoritmo estritos; IdP/JWKS em produção |
 | Tokens S2S separados | JWT público não contorna gateway nem autoriza operações internas do estoque | rotação/distribuição de dois secrets | escopos distintos, comparação constante e secrets centralizados |
 | Fly + tiers econômicos Neon/Upstash | setup rápido e serviços gerenciados | Fly é cobrado após trial; dois backends ficam ativos, além de quotas/SPOFs | orçamento explícito, pool 5, readiness; avaliar Flycast ou outra rede privada |
-| OpenTelemetry + Prometheus | padrões abertos e métricas portáveis | mais componentes e cardinalidade | tags controladas, profile opcional e dashboard provisionado |
+| OpenTelemetry + Prometheus + Jaeger *(alvo)* | padrões abertos, métricas e traces distribuídos ponta a ponta (HTTP + PostgreSQL + RabbitMQ) | mais componentes e cardinalidade | tags controladas, profile opcional, `rabbitmq_prometheus` e dashboards provisionados |
 
 ## Limitações e próximos passos
 
@@ -557,8 +639,8 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 2. Não há IdP/emissor de JWT, refresh token, revogação nem RBAC de usuário; produção deve usar OIDC/JWKS e tokens curtos.
 3. Os `fly.toml` mantêm uma única máquina sempre ativa para cada backend e não configuram multi-região/read replica; isso evita falha de wake-up em `.internal`, mas não é HA e gera custo contínuo.
 4. Os serviços Fly possuem `http_service` público para health/deploy. As rotas de negócio e métricas rejeitam acesso sem o segredo do gateway, e a SPA usa apenas o gateway; isolamento de rede total ainda exigiria apps privados/firewall e um plano operacional específico.
-5. OTLP é suportado por configuração, mas o Compose não inclui Collector/Tempo/Jaeger; sem endpoint externo, logs com correlation ID são o tracing utilizável.
-6. Idempotência expirada é removida ao reuso; falta um job periódico de limpeza global.
+5. **Implementação da etapa de mensageria e tracing *(próximo passo imediato)*:** a especificação híbrida de RabbitMQ (`Outbox/Inbox`, `POST /api/notas/{id}/imprimir-async`, retry TTL, DLQ, reconciliação), métricas `Korp.Messaging`/`rabbitmq_prometheus` e container Jaeger no profile `observability` está documentada e pronta para implementação no código, migrations, Compose e suíte de testes.
+6. Idempotência expirada é removida ao reuso; falta um job periódico de limpeza global (que também poderá limpar registros antigos de `outbox_messages`/`inbox_messages`).
 7. Redis ainda não implementa cache de saldo; tratá-lo como opcional evita uma dependência dura sem benefício.
 8. A API usa `cursor/limit`, não os parâmetros literais `page/pageSize`, para atender keyset/infinite scroll exigidos em outra seção do enunciado.
 9. As migrations são gerenciadas pelo EF Core, mas índices concorrentes, constraints PostgreSQL e configurações de role continuam em SQL explícito; gerar migrations futuras exige revisar o SQL produzido antes do deploy.
@@ -566,5 +648,5 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 11. Staging e produção possuem workflows separados e secrets isolados, mas nenhum run/deploy foi comprovado; os hosts configurados não devem ser apresentados como ambientes ativos.
 12. A opção de inteligência artificial era diferencial opcional e não foi implementada, evitando custo/risco fora do núcleo fiscal.
 13. O runtime .NET `8.0-noble` atualizado mantém patches de segurança do SO após o fim do suporte oficial de imagens chiseled do .NET 8, porém o objetivo antigo de imagem Go abaixo de 20 MB não se aplica diretamente; os tamanhos finais não foram medidos porque o daemon Docker local estava indisponível.
-14. A recuperação de uma claim `PROCESSING` com lease vencido/liberado depende de repetir a impressão; ainda não há reconciler/outbox em background para concluir sagas abandonadas automaticamente. Ignorar apenas `locked_until` em update/delete seria inseguro, pois a baixa remota pode já ter sido confirmada.
+14. Até a implementação do `OutboxPublisherWorker` e da reconciliação assíncrona especificados acima, a recuperação de uma claim `PROCESSING` com lease vencido/liberado ainda depende de repetir a impressão. Ignorar apenas `locked_until` em update/delete continua sendo inseguro, pois a baixa remota pode já ter sido confirmada.
 15. O `vercel.json` é compartilhado e sua CSP permite os gateways de produção e staging no `connect-src`; o build escolhe apenas um endpoint e os secrets são isolados, mas configurações de header por projeto/domínio reduziriam ainda mais a comunicação cross-environment.
