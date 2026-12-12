@@ -20,11 +20,16 @@ public sealed class NotasController : ControllerBase
     public const string NomeCabecalhoReplay = "Idempotency-Replayed";
 
     private readonly IImprimirNotaUseCase _casoUsoImpressao;
+    private readonly IImprimirNotaAsyncUseCase _casoUsoImpressaoAsync;
     private readonly NotaUseCases _casosUsoNota;
 
-    public NotasController(IImprimirNotaUseCase casoUsoImpressao, NotaUseCases casosUsoNota)
+    public NotasController(
+        IImprimirNotaUseCase casoUsoImpressao,
+        IImprimirNotaAsyncUseCase casoUsoImpressaoAsync,
+        NotaUseCases casosUsoNota)
     {
         _casoUsoImpressao = casoUsoImpressao;
+        _casoUsoImpressaoAsync = casoUsoImpressaoAsync;
         _casosUsoNota = casosUsoNota;
     }
 
@@ -148,6 +153,53 @@ public sealed class NotasController : ControllerBase
             resultado.Valor.Numero,
             resultado.Valor.Status.ParaValorBanco(),
             resultado.Valor.FechadaEm));
+    }
+
+    [HttpPost("/notas/{id:guid}/imprimir-async")]
+    [HttpPost("/api/notas/{id:guid}/imprimir-async")]
+    [ProducesResponseType(typeof(ImprimirNotaAsyncResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ImprimirAssincrono(Guid id, CancellationToken cancellationToken)
+    {
+        if (!Request.Headers.TryGetValue(NomeCabecalhoIdempotencia, out var valoresChave))
+        {
+            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaObrigatoria);
+        }
+
+        if (valoresChave.Count != 1 ||
+            string.IsNullOrWhiteSpace(valoresChave[0]) ||
+            valoresChave[0]!.Trim().Length > ImprimirNotaUseCase.TamanhoMaximoChaveIdempotencia)
+        {
+            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaInvalida);
+        }
+
+        var resultado = await _casoUsoImpressaoAsync.ExecutarAsync(
+            id,
+            valoresChave[0],
+            HttpContext.TraceIdentifier,
+            cancellationToken).ConfigureAwait(false);
+        if (resultado.EhFalha)
+        {
+            return ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
+        }
+
+        if (resultado.Valor!.Reexecutado)
+        {
+            Response.Headers[NomeCabecalhoReplay] = "true";
+        }
+
+        return Accepted(
+            $"/api/notas/{resultado.Valor.NotaId:D}",
+            new ImprimirNotaAsyncResponse(
+                resultado.Valor.NotaId,
+                resultado.Valor.OperacaoId,
+                resultado.Valor.Numero,
+                resultado.Valor.Status,
+                resultado.Valor.FechadaEm,
+                resultado.Valor.CorrelationId));
     }
 
     private static NotaItemCommand ParaComando(ItemNotaRequest item) => new(

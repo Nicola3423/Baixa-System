@@ -592,3 +592,195 @@ public sealed class M00020EnablePgStatStatements : Migration
     // A rollback must never remove an extension it may not own exclusively.
     public override void Down() => Execute.Sql("SELECT 1;");
 }
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010021_CreateMessagingOutboxInboxTables")]
+public sealed class M00021CreateMessagingOutboxInboxTables : Migration
+{
+    public override void Up() => Execute.Sql("""
+        CREATE TABLE outbox_messages (
+            id UUID NOT NULL DEFAULT gen_random_uuid(),
+            event_type VARCHAR(128) NOT NULL,
+            routing_key VARCHAR(128) NOT NULL,
+            aggregate_id UUID NOT NULL,
+            payload JSONB NOT NULL,
+            correlation_id VARCHAR(128) NOT NULL,
+            traceparent VARCHAR(128) NULL,
+            tracestate VARCHAR(512) NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            published_at TIMESTAMPTZ NULL,
+            last_error TEXT NULL,
+            CONSTRAINT ck_outbox_messages_event_type_not_blank CHECK (btrim(event_type) <> ''),
+            CONSTRAINT ck_outbox_messages_routing_key_not_blank CHECK (btrim(routing_key) <> ''),
+            CONSTRAINT ck_outbox_messages_status CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+            CONSTRAINT ck_outbox_messages_attempts_non_negative CHECK (attempts >= 0)
+        );
+
+        CREATE TABLE inbox_messages (
+            message_id UUID NOT NULL,
+            consumer VARCHAR(128) NOT NULL,
+            event_type VARCHAR(128) NOT NULL,
+            correlation_id VARCHAR(128) NOT NULL,
+            received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            processed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT ck_inbox_messages_consumer_not_blank CHECK (btrim(consumer) <> ''),
+            CONSTRAINT ck_inbox_messages_event_type_not_blank CHECK (btrim(event_type) <> '')
+        );
+        """);
+
+    public override void Down() => Execute.Sql("""
+        DROP TABLE IF EXISTS inbox_messages;
+        DROP TABLE IF EXISTS outbox_messages;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010022_CreateOutboxPkIndex")]
+public sealed class M00022CreateOutboxPkIndex : Migration
+{
+    public override void Up()
+    {
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS outbox_messages_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY outbox_messages_pkey ON outbox_messages (id);
+            """);
+    }
+
+    public override void Down() => Execute.Sql("""
+        DROP INDEX CONCURRENTLY IF EXISTS outbox_messages_pkey;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010023_AttachOutboxPk")]
+public sealed class M00023AttachOutboxPk : Migration
+{
+    public override void Up() => Execute.Sql("""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'outbox_messages_pkey'
+                  AND conrelid = 'public.outbox_messages'::regclass
+            ) THEN
+                ALTER TABLE outbox_messages
+                    ADD CONSTRAINT outbox_messages_pkey
+                    PRIMARY KEY USING INDEX outbox_messages_pkey;
+            END IF;
+        END
+        $$;
+        """);
+
+    public override void Down()
+    {
+        Execute.Sql("ALTER TABLE outbox_messages DROP CONSTRAINT IF EXISTS outbox_messages_pkey;");
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS outbox_messages_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY outbox_messages_pkey ON outbox_messages (id);
+            """);
+    }
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010024_CreateOutboxPendingIndex")]
+public sealed class M00024CreateOutboxPendingIndex : Migration
+{
+    public override void Up()
+    {
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_messages_pending;");
+        Execute.Sql("""
+            CREATE INDEX CONCURRENTLY idx_outbox_messages_pending
+                ON outbox_messages (next_attempt_at, created_at)
+                WHERE status = 'PENDING';
+            """);
+    }
+
+    public override void Down() => Execute.Sql("""
+        DROP INDEX CONCURRENTLY IF EXISTS idx_outbox_messages_pending;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010025_CreateInboxPkIndex")]
+public sealed class M00025CreateInboxPkIndex : Migration
+{
+    public override void Up()
+    {
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS inbox_messages_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY inbox_messages_pkey ON inbox_messages (message_id);
+            """);
+    }
+
+    public override void Down() => Execute.Sql("""
+        DROP INDEX CONCURRENTLY IF EXISTS inbox_messages_pkey;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010026_AttachInboxPk")]
+public sealed class M00026AttachInboxPk : Migration
+{
+    public override void Up() => Execute.Sql("""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'inbox_messages_pkey'
+                  AND conrelid = 'public.inbox_messages'::regclass
+            ) THEN
+                ALTER TABLE inbox_messages
+                    ADD CONSTRAINT inbox_messages_pkey
+                    PRIMARY KEY USING INDEX inbox_messages_pkey;
+            END IF;
+        END
+        $$;
+        """);
+
+    public override void Down()
+    {
+        Execute.Sql("ALTER TABLE inbox_messages DROP CONSTRAINT IF EXISTS inbox_messages_pkey;");
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS inbox_messages_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY inbox_messages_pkey ON inbox_messages (message_id);
+            """);
+    }
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261211010027_TuneMessagingAutovacuum")]
+public sealed class M00027TuneMessagingAutovacuum : Migration
+{
+    public override void Up() => Execute.Sql("""
+        ALTER TABLE outbox_messages SET (
+            autovacuum_vacuum_scale_factor = 0.02,
+            autovacuum_analyze_scale_factor = 0.01,
+            autovacuum_vacuum_threshold = 20,
+            autovacuum_analyze_threshold = 20
+        );
+        ALTER TABLE inbox_messages SET (
+            autovacuum_vacuum_scale_factor = 0.02,
+            autovacuum_analyze_scale_factor = 0.01,
+            autovacuum_vacuum_threshold = 20,
+            autovacuum_analyze_threshold = 20
+        );
+        """);
+
+    public override void Down() => Execute.Sql("""
+        ALTER TABLE outbox_messages RESET (
+            autovacuum_vacuum_scale_factor,
+            autovacuum_analyze_scale_factor,
+            autovacuum_vacuum_threshold,
+            autovacuum_analyze_threshold
+        );
+        ALTER TABLE inbox_messages RESET (
+            autovacuum_vacuum_scale_factor,
+            autovacuum_analyze_scale_factor,
+            autovacuum_vacuum_threshold,
+            autovacuum_analyze_threshold
+        );
+        """);
+}

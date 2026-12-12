@@ -6,6 +6,7 @@ using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;
 using Faturamento.Domain.Enums;
+using Faturamento.Infrastructure.Messaging;
 using Faturamento.Infrastructure.Persistence;
 using Faturamento.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -332,6 +333,191 @@ public sealed class ImpressaoRepositoryIntegrationTests
         }
     }
 
+    [PostgresFact]
+    public async Task FluxoAssincrono_SolicitaGravaOutboxConcluiPorEventoEDeduplicaInbox()
+    {
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-async-{Guid.NewGuid():N}";
+        await SemearNotaAbertaAsync(stringConexao, notaId);
+
+        try
+        {
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
+            var outbox = new NpgsqlOutboxStore(gerenciador);
+
+            var hashAsync = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes($"POST\n/notas/{notaId:D}/imprimir-async")))
+                .ToLowerInvariant();
+            var solicitacao = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                hashAsync,
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+
+            Assert.True(solicitacao.EhSucesso);
+            Assert.Equal("PROCESSANDO", solicitacao.Valor!.Status);
+            Assert.False(solicitacao.Valor.Reexecutado);
+
+            var replay = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                hashAsync,
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(replay.EhSucesso);
+            Assert.True(replay.Valor!.Reexecutado);
+
+            var loteSolicitado = await outbox.ReservarLotePendenteAsync(20, CancellationToken.None);
+            var msgBaixa = Assert.Single(loteSolicitado, m => m.AgregadoId == notaId && m.ChaveRoteamento == MessagingTopology.RkBaixaSolicitada);
+            await outbox.RegistrarFalhaPublicacaoAsync(
+                msgBaixa.Id,
+                1,
+                TimeSpan.Zero,
+                "erro_transitorio_teste",
+                marcarFalhaDefinitiva: false,
+                CancellationToken.None);
+            await outbox.MarcarPublicadoAsync(msgBaixa.Id, CancellationToken.None);
+
+            var conflitoHash = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                new string('b', 64),
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.Equal(ErrosDominio.ConflitoIdempotencia.Codigo, conflitoHash.Erro.Codigo);
+
+            var reconciliacao = await repositorio.EnfileirarReconciliacaoAsync(
+                notaId,
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-async-reconcile",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(reconciliacao.EhSucesso);
+
+            var eventoId = Guid.NewGuid();
+            var concluida = await repositorio.ConcluirPorEventoAsync(
+                eventoId,
+                notaId,
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(concluida.EhSucesso);
+            Assert.True(concluida.Valor);
+
+            var replayConcluida = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                hashAsync,
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(replayConcluida.EhSucesso);
+            Assert.True(replayConcluida.Valor!.Reexecutado);
+            Assert.Equal("FECHADA", replayConcluida.Valor.Status);
+
+            var duplicada = await repositorio.ConcluirPorEventoAsync(
+                eventoId,
+                notaId,
+                "corr-async-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(duplicada.EhSucesso);
+            Assert.False(duplicada.Valor);
+
+            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
+            Assert.Equal("FECHADA", estado.StatusNota);
+            Assert.Equal("COMPLETED", estado.StatusIdempotencia);
+
+            var loteFechada = await outbox.ReservarLotePendenteAsync(20, CancellationToken.None);
+            var msgFechada = Assert.Single(loteFechada, m => m.AgregadoId == notaId && m.ChaveRoteamento == MessagingTopology.RkNotaFechada);
+            await outbox.MarcarPublicadoAsync(msgFechada.Id, CancellationToken.None);
+        }
+        finally
+        {
+            await LimparNotaAsync(stringConexao, notaId);
+        }
+    }
+
+    [PostgresFact]
+    public async Task EventoRejeicao_MarcaClaimFailedEMantemNotaAberta()
+    {
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-async-rej-{Guid.NewGuid():N}";
+        await SemearNotaAbertaAsync(stringConexao, notaId);
+
+        try
+        {
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
+
+            var hashAsync = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes($"POST\n/notas/{notaId:D}/imprimir-async")))
+                .ToLowerInvariant();
+            var solicitacao = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaUseCase.EscopoIdempotencia,
+                chave,
+                hashAsync,
+                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-rej-it",
+                null,
+                null,
+                CancellationToken.None);
+            Assert.True(solicitacao.EhSucesso);
+
+            var eventoId = Guid.NewGuid();
+            var rejeitada = await repositorio.RegistrarRejeicaoPorEventoAsync(
+                eventoId,
+                notaId,
+                "produto.insufficient_stock",
+                "Saldo insuficiente",
+                "corr-rej-it",
+                CancellationToken.None);
+            Assert.True(rejeitada.EhSucesso);
+            Assert.True(rejeitada.Valor);
+
+            var duplicada = await repositorio.RegistrarRejeicaoPorEventoAsync(
+                eventoId,
+                notaId,
+                "produto.insufficient_stock",
+                "Saldo insuficiente",
+                "corr-rej-it",
+                CancellationToken.None);
+            Assert.True(duplicada.EhSucesso);
+            Assert.False(duplicada.Valor);
+
+            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
+            Assert.Equal("ABERTA", estado.StatusNota);
+            Assert.Equal("FAILED", estado.StatusIdempotencia);
+        }
+        finally
+        {
+            await LimparNotaAsync(stringConexao, notaId);
+        }
+    }
+
     private static async Task SemearNotaAbertaAsync(string stringConexao, Guid notaId)
     {
         const string sqlNota = """
@@ -451,6 +637,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
     {
         string[] instrucoes =
         [
+            "DELETE FROM outbox_messages WHERE aggregate_id = $1;",
             "DELETE FROM idempotency_keys WHERE resource_id = $1;",
             "DELETE FROM itens_nota_fiscal WHERE nota_fiscal_id = $1;",
             "DELETE FROM notas_fiscais WHERE id = $1;",

@@ -75,6 +75,26 @@ public sealed class ApiContractTests : IClassFixture<EstoqueApiFactory>
     }
 
     [Fact]
+    public async Task Prontidao_DegradaGraciosamenteQuandoRabbitMqIndisponivel()
+    {
+        _fabrica.SondaBanco.EstaPronto = true;
+        _fabrica.SondaRedis.EstaPronto = true;
+        _fabrica.SondaRabbitMq.EstaPronto = false;
+
+        var resposta = await _cliente.GetAsync("/ready");
+        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
+        Assert.Equal("degraded", corpo.GetProperty("status").GetString());
+        Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("database").GetString());
+        Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("redis").GetString());
+        Assert.Equal("degraded", corpo.GetProperty("checks").GetProperty("rabbitmq").GetString());
+        Assert.Contains(
+            "rabbitmq",
+            corpo.GetProperty("degradedDependencies").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    [Fact]
     public async Task ValidacaoAuth_ExigeJwtERetornaNoContentParaJwtValido()
     {
         using var clienteDireto = _fabrica.CreateClient();

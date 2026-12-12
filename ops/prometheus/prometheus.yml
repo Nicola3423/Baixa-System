@@ -18,3 +18,8 @@ scrape_configs:
         files: ["/etc/prometheus/gateway-service-token"]
     static_configs:
       - targets: ["faturamento-service:8080"]
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["rabbitmq:15692"]

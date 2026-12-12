@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Estoque.Domain.Common;
 using Estoque.Domain.Entities;
+using Estoque.Infrastructure.Messaging;
 using Estoque.Infrastructure.Persistence;
 using Estoque.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -440,6 +441,94 @@ public sealed class PostgresIntegrationTests
         Assert.Equal(2, atual.Valor.Versao);
     }
 
+    [PostgresFact]
+    public async Task EventoBaixa_UsaInboxIdempotenteOutboxAtomicoESavepointEmRejeicao()
+    {
+        await using var banco = CriarBanco();
+        await LimparProdutosAsync(banco);
+
+        var produto = CriarProduto("MSG-001", saldo: 5);
+        await using (var ctxCriacao = CriarDbContext(banco))
+        {
+            var repo = new EfProdutoRepository(ctxCriacao);
+            var criado = await repo.CriarAsync(produto, CancellationToken.None);
+            Assert.True(criado.EhSucesso);
+        }
+
+        // 1. Processamento bem-sucedido + deduplicação via Inbox + Outbox confirmado
+        var operacaoId = Guid.NewGuid();
+        var mensagemId = Guid.NewGuid();
+        var evento = new BaixaEstoqueSolicitadaEvento(
+            operacaoId,
+            $"nf-impressao:{operacaoId:D}",
+            [new BaixaEstoqueEventoItem(produto.Id, 3)],
+            "corr-pg-ok",
+            Agora);
+
+        await using (var ctx = CriarDbContext(banco))
+        {
+            var handler = new EfEstoqueBaixaEventoHandler(ctx, new ProvedorTempoFixo(Agora));
+            var r1 = await handler.ProcessarAsync(mensagemId, evento, "corr-pg-ok", null, null, CancellationToken.None);
+            Assert.Equal(StatusProcessamentoBaixa.Processada, r1.Status);
+        }
+
+        await using (var ctxDup = CriarDbContext(banco))
+        {
+            var handler = new EfEstoqueBaixaEventoHandler(ctxDup, new ProvedorTempoFixo(Agora));
+            var r2 = await handler.ProcessarAsync(mensagemId, evento, "corr-pg-ok", null, null, CancellationToken.None);
+            Assert.Equal(StatusProcessamentoBaixa.Duplicada, r2.Status);
+        }
+
+        // 2. Rejeição determinística (saldo insuficiente) grava Inbox + Outbox rejeitado sem debitar
+        var operacaoRejeitada = Guid.NewGuid();
+        var mensagemRejeitada = Guid.NewGuid();
+        var eventoRejeitado = new BaixaEstoqueSolicitadaEvento(
+            operacaoRejeitada,
+            $"nf-impressao:{operacaoRejeitada:D}",
+            [new BaixaEstoqueEventoItem(produto.Id, 99)],
+            "corr-pg-rej",
+            Agora);
+
+        await using (var ctxRej = CriarDbContext(banco))
+        {
+            var handler = new EfEstoqueBaixaEventoHandler(ctxRej, new ProvedorTempoFixo(Agora));
+            var rRej = await handler.ProcessarAsync(mensagemRejeitada, eventoRejeitado, "corr-pg-rej", null, null, CancellationToken.None);
+            Assert.Equal(StatusProcessamentoBaixa.Processada, rRej.Status);
+        }
+
+        // 3. Confere saldo final (5 - 3 = 2) e ciclo de vida no NpgsqlOutboxStore
+        await using (var ctxCheck = CriarDbContext(banco))
+        {
+            var repo = new EfProdutoRepository(ctxCheck);
+            var atual = await repo.ObterPorIdAsync(produto.Id, CancellationToken.None);
+            Assert.True(atual.EhSucesso);
+            Assert.Equal(2, atual.Valor!.Saldo);
+        }
+
+        var outbox = new NpgsqlOutboxStore(banco);
+        Assert.True(await outbox.ContarPendentesAsync(CancellationToken.None) >= 3);
+        var lote = await outbox.ReservarLotePendenteAsync(10, CancellationToken.None);
+        Assert.Contains(lote, item => item.ChaveRoteamento == MessagingTopology.RkProdutoCriado);
+        Assert.Contains(lote, item => item.ChaveRoteamento == MessagingTopology.RkBaixaConfirmada);
+        Assert.Contains(lote, item => item.ChaveRoteamento == MessagingTopology.RkBaixaRejeitada);
+
+        var primeiro = lote[0];
+        await outbox.RegistrarFalhaPublicacaoAsync(
+            primeiro.Id,
+            1,
+            TimeSpan.Zero,
+            "erro_transitorio_teste",
+            marcarFalhaDefinitiva: false,
+            CancellationToken.None);
+
+        foreach (var item in lote)
+        {
+            await outbox.MarcarPublicadoAsync(item.Id, CancellationToken.None);
+        }
+
+        Assert.Equal(0, await outbox.ContarPendentesAsync(CancellationToken.None));
+    }
+
     private static DatabaseManager CriarBanco()
     {
         var stringConexao = Environment.GetEnvironmentVariable(VariavelStringConexao)!;
@@ -468,7 +557,7 @@ public sealed class PostgresIntegrationTests
     {
         await using var conexao = await banco.AbrirConexaoAsync(CancellationToken.None);
         await using var comando = new NpgsqlCommand(
-            "TRUNCATE TABLE idempotency_keys, produtos;",
+            "TRUNCATE TABLE inbox_messages, outbox_messages, idempotency_keys, produtos;",
             conexao)
         {
             CommandTimeout = 5,

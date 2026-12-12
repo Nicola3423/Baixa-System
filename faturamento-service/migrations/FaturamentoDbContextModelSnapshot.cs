@@ -83,6 +83,54 @@ namespace Faturamento.Migrations
                     b.ToTable("idempotency_keys", (string)null);
                 });
 
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.InboxMensagemFaturamentoRegistro", b =>
+                {
+                    b.Property<Guid>("MensagemId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<string>("Consumidor")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("consumer");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("ProcessadoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("processed_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset>("RecebidoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("TipoEvento")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("event_type");
+
+                    b.HasKey("MensagemId")
+                        .HasName("inbox_messages_pkey");
+
+                    b.ToTable("inbox_messages", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_inbox_messages_consumer_not_blank", "btrim(consumer) <> ''");
+
+                            t.HasCheckConstraint("ck_inbox_messages_event_type_not_blank", "btrim(event_type) <> ''");
+                        });
+                });
+
             modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRegistro", b =>
                 {
                     b.Property<Guid>("Id")
@@ -182,6 +230,104 @@ namespace Faturamento.Migrations
                         .HasFilter("status = 'ABERTA'");
 
                     b.ToTable("notas_fiscais", (string)null);
+                });
+
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.OutboxMensagemFaturamentoRegistro", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<Guid>("AgregadoId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("aggregate_id");
+
+                    b.Property<string>("ChaveRoteamento")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("routing_key");
+
+                    b.Property<string>("CorrelationId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("correlation_id");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload");
+
+                    b.Property<DateTimeOffset>("ProximaTentativaEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<DateTimeOffset?>("PublicadoEm")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("PENDING")
+                        .HasColumnName("status");
+
+                    b.Property<int>("Tentativas")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("attempts");
+
+                    b.Property<string>("TipoEvento")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("event_type");
+
+                    b.Property<string>("TraceParent")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("traceparent");
+
+                    b.Property<string>("TraceState")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("tracestate");
+
+                    b.Property<string>("UltimoErro")
+                        .HasColumnType("text")
+                        .HasColumnName("last_error");
+
+                    b.HasKey("Id")
+                        .HasName("outbox_messages_pkey");
+
+                    b.HasIndex("ProximaTentativaEm", "CriadoEm")
+                        .HasDatabaseName("idx_outbox_messages_pending")
+                        .HasFilter("status = 'PENDING'");
+
+                    b.ToTable("outbox_messages", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_outbox_messages_attempts_non_negative", "attempts >= 0");
+
+                            t.HasCheckConstraint("ck_outbox_messages_event_type_not_blank", "btrim(event_type) <> ''");
+
+                            t.HasCheckConstraint("ck_outbox_messages_routing_key_not_blank", "btrim(routing_key) <> ''");
+
+                            t.HasCheckConstraint("ck_outbox_messages_status", "status IN ('PENDING', 'PUBLISHED', 'FAILED')");
+                        });
                 });
 
             modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRegistro", b =>

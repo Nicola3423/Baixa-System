@@ -23,18 +23,22 @@ public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
     public const string TokenServicoGateway = "test-gateway-service-token-with-32-bytes-123456";
 
     public CasoUsoImpressaoFake CasoUsoImpressao { get; } = new();
+    public CasoUsoImpressaoAsyncFake CasoUsoImpressaoAsync { get; } = new();
     public RepositorioNotaFake RepositorioNota { get; } = new();
     public EstoqueClientFake EstoqueClient { get; } = new();
     public SondaBancoFake SondaBanco { get; } = new();
     public SondaRedisFake SondaRedis { get; } = new();
+    public SondaRabbitMqFake SondaRabbitMq { get; } = new();
 
     public void ReiniciarFakes()
     {
         CasoUsoImpressao.Reiniciar();
+        CasoUsoImpressaoAsync.Reiniciar();
         RepositorioNota.Reiniciar();
         EstoqueClient.Reiniciar();
         SondaBanco.Reiniciar();
         SondaRedis.Reiniciar();
+        SondaRabbitMq.Reiniciar();
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -44,6 +48,7 @@ public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
             "ConnectionStrings:Postgres",
             "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test");
         builder.UseSetting("Redis:ConnectionString", "127.0.0.1:1,abortConnect=false");
+        builder.UseSetting("RabbitMq:Enabled", "false");
         builder.UseSetting("Jwt:Issuer", Emissor);
         builder.UseSetting("Jwt:Audience", Audiencia);
         builder.UseSetting("Jwt:Secret", Segredo);
@@ -58,6 +63,7 @@ public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
                 ["ConnectionStrings:Postgres"] =
                     "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test",
                 ["Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
+                ["RabbitMq:Enabled"] = "false",
                 ["Jwt:Issuer"] = Emissor,
                 ["Jwt:Audience"] = Audiencia,
                 ["Jwt:Secret"] = Segredo,
@@ -70,15 +76,19 @@ public sealed class FaturamentoApiFactory : WebApplicationFactory<Program>
         builder.ConfigureTestServices(servicos =>
         {
             servicos.RemoveAll<IImprimirNotaUseCase>();
+            servicos.RemoveAll<IImprimirNotaAsyncUseCase>();
             servicos.RemoveAll<INotaRepository>();
             servicos.RemoveAll<IEstoqueClient>();
             servicos.RemoveAll<IDatabaseReadinessProbe>();
             servicos.RemoveAll<IRedisReadinessProbe>();
+            servicos.RemoveAll<IRabbitMqReadinessProbe>();
             servicos.AddSingleton<IImprimirNotaUseCase>(CasoUsoImpressao);
+            servicos.AddSingleton<IImprimirNotaAsyncUseCase>(CasoUsoImpressaoAsync);
             servicos.AddSingleton<INotaRepository>(RepositorioNota);
             servicos.AddSingleton<IEstoqueClient>(EstoqueClient);
             servicos.AddSingleton<IDatabaseReadinessProbe>(SondaBanco);
             servicos.AddSingleton<IRedisReadinessProbe>(SondaRedis);
+            servicos.AddSingleton<IRabbitMqReadinessProbe>(SondaRabbitMq);
         });
     }
 }
@@ -296,4 +306,62 @@ public sealed class SondaRedisFake : IRedisReadinessProbe
         ExcecaoALancar is null
             ? Task.FromResult(EstaPronto)
             : Task.FromException<bool>(ExcecaoALancar);
+}
+
+public sealed class SondaRabbitMqFake : IRabbitMqReadinessProbe
+{
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoALancar { get; set; }
+
+    public void Reiniciar()
+    {
+        EstaPronto = true;
+        ExcecaoALancar = null;
+    }
+
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoALancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoALancar);
+}
+
+public sealed class CasoUsoImpressaoAsyncFake : IImprimirNotaAsyncUseCase
+{
+    public int ContagemChamadas { get; private set; }
+    public Guid? NotaId { get; private set; }
+    public string? ChaveIdempotencia { get; private set; }
+    public string? CorrelationId { get; private set; }
+    public Resultado<ImprimirNotaAsyncResultado> Resultado { get; set; } = Aceito();
+
+    public void Reiniciar()
+    {
+        ContagemChamadas = 0;
+        NotaId = null;
+        ChaveIdempotencia = null;
+        CorrelationId = null;
+        Resultado = Aceito();
+    }
+
+    public Task<Resultado<ImprimirNotaAsyncResultado>> ExecutarAsync(
+        Guid notaId,
+        string? chaveIdempotencia,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        ContagemChamadas++;
+        NotaId = notaId;
+        ChaveIdempotencia = chaveIdempotencia;
+        CorrelationId = correlationId;
+        return Task.FromResult(Resultado);
+    }
+
+    public static Resultado<ImprimirNotaAsyncResultado> Aceito(bool reexecutado = false) =>
+        Resultado<ImprimirNotaAsyncResultado>.Sucesso(new ImprimirNotaAsyncResultado(
+            Guid.Parse("10000000-0000-0000-0000-000000000001"),
+            Guid.Parse("10000000-0000-0000-0000-000000000001"),
+            42,
+            "PROCESSANDO",
+            null,
+            "corr-async-test",
+            reexecutado));
 }

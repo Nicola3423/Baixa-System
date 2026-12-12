@@ -4,8 +4,6 @@ Monorepo de um sistema distribuído de estoque e faturamento. A stack efetiva é
 
 > Estado do cloud em 16/08/2026: os arquivos de Fly.io, Vercel e GitHub Actions estão preparados, mas nenhum deploy está ativo. Os três hosts Fly configurados não resolvem DNS e a origem Vercel prevista retorna `404`. Os endereços da seção [Cloud e produção](#cloud-e-produção) são alvos de configuração, não URLs publicadas.
 
-> Estado da evolução de mensageria e tracing: o núcleo síncrono (HTTP + Polly, idempotência PostgreSQL, EF Core Migrations, OpenTelemetry, Prometheus e Grafana base) já está implementado e validado no código. A camada híbrida de **mensageria assíncrona com RabbitMQ** (`Outbox/Inbox`, `POST /api/notas/{id}/imprimir-async`, retry com backoff/DLQ e reconciliação) e a **evolução de observabilidade** (Jaeger OTLP local, propagação W3C nas filas, `rabbitmq_prometheus` e painéis de mensageria no Grafana) estão documentadas neste README e em [TECHNICAL_DETAILS.md](TECHNICAL_DETAILS.md) como **especificação alvo aprovada** para a implementação no código na etapa seguinte.
-
 ## Arquitetura
 
 ### Ambiente local
@@ -117,17 +115,17 @@ Os serviços são stateless quanto a sessão e estado de negócio. Idempotência
 | Persistência | PostgreSQL 16, EF Core 8 nos dois serviços e Npgsql 8.0.9 como provider/pool |
 | Pool | `NpgsqlDataSource` singleton, `MinPoolSize=0`, `MaxPoolSize=5` por processo |
 | Migrações | EF Core Migrations 8 executado por runner separado do startup das réplicas |
-| Mensageria *(alvo)* | RabbitMQ 4, `RabbitMQ.Client` nativo (API async), Transactional Outbox/Inbox no PostgreSQL, Publisher Confirms, ACK manual, Retry com TTL e DLQ |
+| Mensageria | RabbitMQ 4, `RabbitMQ.Client` 7.1.2 nativo (API async), Transactional Outbox/Inbox no PostgreSQL, Publisher Confirms, ACK manual, Retry com TTL e DLQ |
 | Redis | StackExchange.Redis 2.8.24; readiness degradada se indisponível |
 | Resiliência | Polly 8.7.0 (timeout, retry exponencial e circuit breaker HTTP) + timeouts, retry escalonado (`1s`/`5s`/`30s`), DLQ e reconciliação via Outbox na mensageria |
-| Observabilidade | logs JSON estruturados, `X-Correlation-ID`, OpenTelemetry (`ActivitySource` + W3C `traceparent` em HTTP e AMQP), Prometheus (`rabbitmq_prometheus` + `/metrics`), Grafana e Jaeger (OTLP local) |
+| Observabilidade | logs JSON estruturados, `X-Correlation-ID`, OpenTelemetry (`ActivitySource` + W3C `traceparent` em HTTP e AMQP), Prometheus (`rabbitmq_prometheus` + `/metrics`), Grafana e Jaeger v2 (OTLP local) |
 | Containers | Docker multi-stage, runtime `aspnet:8.0-noble` com pacotes de segurança atualizados, `nginx:1.30-alpine` e usuário não-root (UID 10001 / `nginx`) |
 
 O frontend nasceu no scaffold Angular 17, mas foi atualizado porque a árvore antiga apresentava 10 vulnerabilidades `HIGH` sem correção segura dentro daquela major; o requisito aceita Angular 17+. A versão final fixa Angular `20.3.36`, CLI/build `20.3.43`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` em flat config e TypeScript `5.9.3`. A auditoria de dependências de produção (`npm audit --omit=dev`) retorna zero vulnerabilidades.
 
 Validação frontend final: lint aprovado, `70/70` testes, cobertura global de `97,88%` em linhas (`416/425`), `90,57%` em branches (`173/191`), `100%` em funções (`165/165`) e builds `production`, `staging` e `docker` aprovados (sem segredo/banner de desenvolvimento nos bundles publicados). Esses são resultados locais; não significam que um workflow remoto ou deploy tenha sido executado.
 
-Validação backend: builds Release sem warnings e `142/142` testes aprovados (`69` estoque e `73` faturamento), incluindo `24` cenários PostgreSQL reais na validação do schema; somente o probe Redis local ficou condicionado porque o daemon Docker estava desligado. A cobertura combinada das linhas de produção ficou em `81,22%` (`3252/4004`), acima do gate de 80%. Após a conversão, o `dotnet-ef` descobriu os `13` migrations de estoque e `20` de faturamento, gerou os scripts e confirmou ambos os model snapshots sem mudanças pendentes. O CI executa `up` idempotente, rollback completo e novo `up` em PostgreSQL 16.
+Validação backend: `dotnet format --verify-no-changes` aprovado, builds Release com `-warnaserror` sem warnings e `146` testes unitários e de contrato aprovados localmente (`68` estoque e `78` faturamento), mais `27` testes de integração (`16` estoque e `11` faturamento cobrindo PostgreSQL, Redis e RabbitMQ) prontos para execução com os serviços nativos do CI — locais condicionados porque o daemon Docker local estava desligado. O `dotnet-ef` descobriu as `20` migrations de estoque e `27` de faturamento (incluindo `outbox_messages`, `inbox_messages`, índices `CONCURRENTLY` e autovacuum) e confirmou ambos os model snapshots sem mudanças pendentes. O CI executa `up` idempotente, rollback completo e novo `up` em PostgreSQL 16, além de testes reais contra PostgreSQL 16, Redis 7 e RabbitMQ 4 com gate de cobertura combinada de 80%.
 
 ## Execução local
 
@@ -148,8 +146,8 @@ Os defaults do Compose são exclusivos para desenvolvimento. Para personalizar, 
 | Migrações | `ESTOQUE_MIGRATION_DATABASE_URL`, `FATURAMENTO_MIGRATION_DATABASE_URL` — use host Neon direto, sem `-pooler` |
 | Segurança | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `ESTOQUE_SERVICE_TOKEN`, `GATEWAY_SERVICE_TOKEN`, `CORS_ALLOWED_ORIGIN` |
 | Dependências | `REDIS_URL`, `ESTOQUE_SERVICE_URL` |
-| Mensageria *(alvo)* | `RABBITMQ_URL`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST`, `RABBITMQ_ENABLED`, `RABBITMQ_PREFETCH_COUNT`, `RABBITMQ_CONSUMER_TIMEOUT_SECONDS`, `RABBITMQ_MAX_RETRIES` |
-| Observabilidade | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT` (aponta para Jaeger `:4317` no perfil `observability` ou collector externo) |
+| Mensageria | `RABBITMQ_URL`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST`, `RABBITMQ_ENABLED`, `RABBITMQ_PREFETCH_COUNT`, `RABBITMQ_CONSUMER_TIMEOUT_SECONDS`, `RABBITMQ_MAX_RETRIES` |
+| Observabilidade | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT` (defina `http://jaeger:4317` com `--profile observability` ou collector externo) |
 
 Consulte o contrato completo e os exemplos em [`.env.example`](.env.example).
 
@@ -165,7 +163,7 @@ Equivalente no Compose v2:
 docker compose up --build
 ```
 
-O comando sobe dois PostgreSQL, Redis, RabbitMQ *(após implementação da etapa de código)*, dois jobs de migração, as APIs, o gateway e o frontend com hot reload. Aguarde os migradores terminarem com código `0`. A SPA acessa somente `http://localhost:8080`; não há chamada direta do navegador aos microsserviços.
+O comando sobe dois PostgreSQL, Redis, RabbitMQ, dois jobs de migração, as APIs, o gateway e o frontend com hot reload. Aguarde os migradores terminarem com código `0`. A SPA acessa somente `http://localhost:8080`; não há chamada direta do navegador aos microsserviços.
 
 Os jobs executam EF Core Migrations por meio dos projetos `Estoque.Migrations` e `Faturamento.Migrations`. Para inspecionar ou criar uma migration fora dos containers, restaure a ferramenta versionada com `dotnet tool restore` e use `dotnet ef migrations list/add --project <serviço>/migrations --context <DbContext>`. A aplicação em ambientes compartilhados deve continuar usando os runners `up`, pois eles mantêm advisory lock, conexão direta de DDL e adoção segura do histórico anterior.
 
@@ -175,13 +173,13 @@ Os jobs executam EF Core Migrations por meio dos projetos `Estoque.Migrations` e
 | API Gateway | `http://localhost:8080` | Entrada de todas as rotas de negócio |
 | Estoque direto | `http://localhost:8081` | Diagnóstico local, não usado pela SPA |
 | Faturamento direto | `http://localhost:8082` | Diagnóstico local, não usado pela SPA |
-| RabbitMQ Management *(alvo)* | `http://localhost:15672` | Console AMQP para inspecionar exchanges, filas, retry queues e DLQs |
+| RabbitMQ Management | `http://localhost:15672` | Console AMQP para inspecionar exchanges, filas, retry queues e DLQs |
 | Liveness | `http://localhost:8081/health`, `http://localhost:8082/health` | Não consulta dependências |
-| Readiness | `http://localhost:8081/ready`, `http://localhost:8082/ready` | PostgreSQL obrigatório; Redis e RabbitMQ *(alvo)* degradam com `200 degraded` |
+| Readiness | `http://localhost:8081/ready`, `http://localhost:8082/ready` | PostgreSQL obrigatório; Redis e RabbitMQ degradam com `200 degraded` |
 | Métricas | `http://localhost:8081/metrics`, `http://localhost:8082/metrics` | Exigem `X-Gateway-Token`; o Prometheus do profile recebe o segredo por config do Compose |
 | Prometheus | `http://localhost:9090` | Perfil `observability`; coleta `/metrics` das APIs e `rabbitmq_prometheus` (`:15692`) |
-| Grafana | `http://localhost:3000` | Perfil `observability`; dashboards provisionados de APIs, circuit breaker e mensageria |
-| Jaeger UI *(alvo)* | `http://localhost:16686` | Perfil `observability`; traces distribuídos OTLP ponta a ponta (HTTP + PostgreSQL + RabbitMQ) |
+| Grafana | `http://localhost:3000` | Perfil `observability`; dashboards provisionados de APIs, circuit breaker e mensageria + datasource Jaeger |
+| Jaeger UI | `http://localhost:16686` | Perfil `observability`; traces distribuídos OTLP ponta a ponta (HTTP + PostgreSQL + RabbitMQ) |
 
 Para desenvolvimento, gere um token HS256 de duas horas com os mesmos `JWT_SECRET`, issuer e audience do Compose:
 
@@ -200,10 +198,10 @@ O script recusa execução com `NODE_ENV=production`; ele existe apenas para onb
 Observabilidade opcional:
 
 ```bash
-docker compose --profile observability up --build
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up --build
 ```
 
-Prometheus fica em `http://localhost:9090`, Grafana em `http://localhost:3000` e Jaeger UI em `http://localhost:16686` *(após implementação da etapa de código)*. Os dashboards provisionados mostram disponibilidade, p99 HTTP, taxa 5xx, retries/transições e estado do circuit breaker, além de métricas de RabbitMQ, profundidade de filas, backlog de Outbox, taxa de consumo/retry e DLQ. As credenciais locais estão em `.env.example` e devem ser trocadas fora do desenvolvimento.
+Prometheus fica em `http://localhost:9090`, Grafana em `http://localhost:3000` e Jaeger UI em `http://localhost:16686`. Os dashboards provisionados mostram disponibilidade, p99 HTTP, taxa 5xx, retries/transições e estado do circuit breaker (`Korpo Services Overview`), além de métricas de RabbitMQ, profundidade de filas, backlog de Outbox, latência p99 de consumo, retries e DLQ (`Korpo Messaging & RabbitMQ`). As credenciais locais estão em `.env.example` e devem ser trocadas fora do desenvolvimento.
 
 ## Rotas
 
@@ -263,7 +261,7 @@ A resolução recebe `{ "produtoIds": ["<uuid>"] }` (máximo 100 IDs distintos) 
 | `PUT` | `/api/notas/{id}` | Substitui itens `{ produtoId, quantidade }` somente enquanto `ABERTA`; renova snapshots pelo estoque |
 | `DELETE` | `/api/notas/{id}` | Exclui somente nota `ABERTA`; `204` |
 | `POST` | `/api/notas/{id}/imprimir` | Exige `Idempotency-Key`; fluxo síncrono (HTTP + Polly), fecha a nota somente após baixa confirmada (`200`) |
-| `POST` | `/api/notas/{id}/imprimir-async` *(alvo)* | Exige `Idempotency-Key`; reserva claim e grava comando no Transactional Outbox para baixa via RabbitMQ (`202 Accepted`) |
+| `POST` | `/api/notas/{id}/imprimir-async` | Exige `Idempotency-Key`; reserva claim e grava comando no Transactional Outbox para baixa via RabbitMQ (`202 Accepted`) |
 | `POST` | `/notas/{id}/imprimir` | Alias disponível diretamente no serviço; não é exposto pelo gateway |
 | `GET` | `/api/internal/auth/validate` | Subrequest do gateway; `204` para JWT válido; não exige `X-Gateway-Token` |
 
@@ -362,9 +360,9 @@ curl http://localhost:8081/ready
 
 A nota passa a `FECHADA` e o saldo é debitado uma única vez. Uma nova repetição devolve `Idempotency-Replayed: true` sem nova baixa.
 
-## Mensageria assíncrona (RabbitMQ) *(especificação alvo)*
+## Mensageria assíncrona (RabbitMQ)
 
-Além da comunicação HTTP síncrona preservada (que mantém compatibilidade com o contrato atual e os 212 testes existentes), os serviços adotam uma camada híbrida de **mensageria assíncrona sobre RabbitMQ** com `RabbitMQ.Client` nativo, garantindo desacoplamento temporal, escalabilidade horizontal, confiabilidade na entrega e reconciliação automática.
+Além da comunicação HTTP síncrona preservada (mantendo compatibilidade integral com o contrato síncrono e a suíte existente), os serviços adotam uma camada híbrida de **mensageria assíncrona sobre RabbitMQ** com `RabbitMQ.Client` 7.1.2 nativo, garantindo desacoplamento temporal, escalabilidade horizontal, confiabilidade na entrega e reconciliação automática.
 
 ### Fluxo assíncrono e eventos de domínio
 
@@ -421,9 +419,9 @@ Complementarmente, os serviços publicam eventos de domínio via Transactional O
 - **Idempotência de ponta a ponta:** entregas duplicadas pelo broker são bloqueadas em duas camadas — deduplicação técnica por `message_id` na tabela `inbox_messages` e idempotência de negócio por `nf-impressao:{notaId}` na tabela `idempotency_keys` — impedindo dupla baixa de estoque ou duplo fechamento de nota.
 - **Escalabilidade horizontal:** múltiplas réplicas de cada serviço operam como *competing consumers* com `BasicQos(prefetchCount: 10)` configurável e sem estado de negócio em memória; o worker de Outbox usa `SELECT ... FOR UPDATE SKIP LOCKED` para evitar contenção e publicação duplicada entre instâncias.
 
-### Teste manual: indisponibilidade e fila assíncrona *(após implementação)*
+### Teste manual: indisponibilidade e fila assíncrona
 
-1. Suba a stack com observabilidade habilitada (`docker compose --profile observability up --build -d`) e valide o RabbitMQ Management (`http://localhost:15672`) e o Jaeger (`http://localhost:16686`).
+1. Suba a stack com observabilidade habilitada (`OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up --build -d`) e valide o RabbitMQ Management (`http://localhost:15672`) e o Jaeger (`http://localhost:16686`).
 2. Pare `korp-estoque-service` e chame `POST /api/notas/{id}/imprimir-async` com `Authorization`, `Idempotency-Key` e `X-Correlation-ID`.
 3. Confirme resposta imediata **`202 Accepted`**, mensagem visível na fila `estoque.baixa.solicitada` no RabbitMQ Management e nota ainda `ABERTA` no `faturamento-db`.
 4. Suba novamente `korp-estoque-service`; observe o consumo automático, a baixa única no `estoque-db`, o evento de confirmação em `faturamento.baixa.resultado` e a transição da nota para `FECHADA`.
@@ -435,16 +433,16 @@ A solução implementa os três pilares de observabilidade sobre padrões aberto
 
 - **Logs estruturados e correlação:** JSON Console com timestamp UTC, `Service`, `CorrelationId`, `TraceId`, `MessageId`, `RoutingKey`, `Queue` e `DurationMs`. O `X-Correlation-ID` atravessa Frontend → Gateway → HTTP interno → `outbox_messages` → headers AMQP → Consumers (sem nunca registrar JWT, tokens S2S, payloads sensíveis ou connection strings).
 - **Métricas (Prometheus + Grafana):**
-  - APIs expõem `/metrics` (protegido por `X-Gateway-Token`) com instrumentação ASP.NET Core, HttpClient, Npgsql, resiliência HTTP (`korp.faturamento.stock.retry`, `korp.faturamento.circuit_breaker.*`) e, na evolução de mensageria *(alvo)*, o medidor `Korp.Messaging` (`korp.messaging.published`, `korp.messaging.consumed`, `korp.messaging.processing.duration`, `korp.messaging.outbox.pending`, `korp.messaging.dlq`).
+  - APIs expõem `/metrics` (protegido por `X-Gateway-Token`) com instrumentação ASP.NET Core, HttpClient, Npgsql, resiliência HTTP (`korp.faturamento.stock.retry`, `korp.faturamento.circuit_breaker.*`) e o medidor `Korp.Messaging` (`korp.messaging.published`, `korp.messaging.consumed`, `korp.messaging.processing.duration`, `korp.messaging.outbox.pending`, `korp.messaging.dlq`).
   - O broker RabbitMQ expõe `rabbitmq_prometheus` em `:15692` (profundidade de filas, taxa de publish/deliver/ack, mensagens unacked e DLQ), coletado pelo Prometheus junto das APIs.
-  - Grafana (`http://localhost:3000`) provisiona dashboards para saúde HTTP/circuit breaker e saúde da mensageria/Outbox/DLQ.
+  - Grafana (`http://localhost:3000`) provisiona dashboards para saúde HTTP/circuit breaker (`Korpo Services Overview`) e saúde da mensageria/Outbox/DLQ (`Korpo Messaging & RabbitMQ`), além do datasource Jaeger.
 - **Distributed Tracing (OpenTelemetry + Jaeger):**
   - Spans instrumentados para ASP.NET Core, HttpClient, Npgsql e `ActivitySource` `Korp.Messaging` (`PRODUCER`/`CONSUMER`) com propagação W3C (`traceparent`/`tracestate`) tanto em chamadas HTTP quanto nos headers das mensagens RabbitMQ.
-  - No perfil `--profile observability` *(alvo)*, o container **Jaeger** (`:4317` OTLP gRPC / `:16686` UI) recebe automaticamente os traces dos dois microsserviços; fora desse perfil, `OTEL_EXPORTER_OTLP_ENDPOINT` continua aceitando qualquer collector externo.
+  - No perfil `--profile observability`, o container **Jaeger** (`:4317` OTLP gRPC / `:16686` UI) recebe os traces dos dois microsserviços quando `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317`; fora desse perfil, a variável continua aceitando qualquer collector externo.
 
 ## Automação
 
-- `ci.yml`: lint/format .NET e Angular, testes unitários e de integração com PostgreSQL/Redis (e RabbitMQ na etapa de mensageria), gates de cobertura de 80%, build das quatro imagens e Trivy bloqueante com SARIF;
+- `ci.yml`: lint/format .NET e Angular, testes unitários e de integração com PostgreSQL 16, Redis 7 e RabbitMQ 4, gates de cobertura de 80%, build das quatro imagens e Trivy bloqueante com SARIF;
 - `security-weekly.yml`: varredura semanal do repositório e das imagens;
 - `cd-staging.yml`: acionado manualmente via `workflow_dispatch`, executa o deploy ordenado dos três componentes Fly de staging e do projeto Vercel staging, compilado com o environment Angular `staging`;
 - `cd-prod.yml`: promoção manual de um SHA de `main` que já possui CI verde; exige digitar `DEPLOY` e executa estoque → faturamento → gateway → Vercel; a action de setup está fixada em `setup-flyctl@1.6` e o CLI em `0.4.76` para reprodutibilidade;
@@ -469,16 +467,16 @@ Antes de publicar, configure o environment GitHub `production` com:
 
 | Tipo | Nomes obrigatórios |
 |---|---|
-| Secrets Fly/dados | `FLY_API_TOKEN`, `ESTOQUE_DATABASE_URL` (Neon pooler), `ESTOQUE_MIGRATION_DATABASE_URL` (Neon direto), `FATURAMENTO_DATABASE_URL` (pooler), `FATURAMENTO_MIGRATION_DATABASE_URL` (direto), `REDIS_URL`, `RABBITMQ_URL` *(alvo, `amqps://...`)*, `JWT_SECRET` (≥32 caracteres), `ESTOQUE_SERVICE_TOKEN` (≥32 caracteres), `GATEWAY_SERVICE_TOKEN` (≥32 caracteres) |
+| Secrets Fly/dados | `FLY_API_TOKEN`, `ESTOQUE_DATABASE_URL` (Neon pooler), `ESTOQUE_MIGRATION_DATABASE_URL` (Neon direto), `FATURAMENTO_DATABASE_URL` (pooler), `FATURAMENTO_MIGRATION_DATABASE_URL` (direto), `REDIS_URL`, `RABBITMQ_URL` (`amqps://...`), `JWT_SECRET` (≥32 caracteres), `ESTOQUE_SERVICE_TOKEN` (≥32 caracteres), `GATEWAY_SERVICE_TOKEN` (≥32 caracteres) |
 | Secrets Vercel | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` |
 | Variables | `ESTOQUE_FLY_APP`, `FATURAMENTO_FLY_APP`, `GATEWAY_FLY_APP` |
 | Variables opcionais | `ESTOQUE_READY_URL`, `FATURAMENTO_READY_URL`, `GATEWAY_HEALTH_URL`; sem elas, o workflow deriva `https://<app>.fly.dev/...` |
 
-O CD valida presença/tamanho e faz stage dos secrets antes de cada deploy. As URLs de aplicação viram `ConnectionStrings__Postgres`; as URLs diretas permanecem `*_MIGRATION_DATABASE_URL`; Redis vira `Redis__ConnectionString`; RabbitMQ *(alvo)* vira `RabbitMq__ConnectionString`; o JWT vira `Jwt__Secret`; o token faturamento→estoque vira `ServiceAuth__BillingToken` no estoque e `Services__EstoqueServiceToken` no faturamento; e `GATEWAY_SERVICE_TOKEN` recebe o mesmo segredo exclusivo nos três apps. Em produção, placeholders contendo `change-me`, `development` ou `dev-only` são recusados. Só marque uma URL como ativa depois de validar `/health`, `/ready` e o fluxo completo via gateway.
+O CD valida presença/tamanho e faz stage dos secrets antes de cada deploy. As URLs de aplicação viram `ConnectionStrings__Postgres`; as URLs diretas permanecem `*_MIGRATION_DATABASE_URL`; Redis vira `Redis__ConnectionString`; RabbitMQ vira `RabbitMq__ConnectionString` (com `RabbitMq__Enabled=true`); o JWT vira `Jwt__Secret`; o token faturamento→estoque vira `ServiceAuth__BillingToken` no estoque e `Services__EstoqueServiceToken` no faturamento; e `GATEWAY_SERVICE_TOKEN` recebe o mesmo segredo exclusivo nos três apps. Em produção, placeholders contendo `change-me`, `development` ou `dev-only` são recusados. Só marque uma URL como ativa depois de validar `/health`, `/ready` e o fluxo completo via gateway.
 
 Para promover, abra **Actions → CD - Production → Run workflow**, informe o SHA já validado em `main` e digite exatamente `DEPLOY`. O job recusa commits fora de `main` ou sem execução bem-sucedida de `ci.yml` para o mesmo SHA.
 
-No environment `staging`, use credenciais isoladas: `STAGING_ESTOQUE_DATABASE_URL`, `STAGING_ESTOQUE_MIGRATION_DATABASE_URL`, `STAGING_FATURAMENTO_DATABASE_URL`, `STAGING_FATURAMENTO_MIGRATION_DATABASE_URL`, `STAGING_REDIS_URL`, `STAGING_RABBITMQ_URL` *(alvo)*, `STAGING_JWT_SECRET` (≥32), `STAGING_ESTOQUE_SERVICE_TOKEN` (≥32), `STAGING_GATEWAY_SERVICE_TOKEN` (≥32) e `VERCEL_STAGING_PROJECT_ID`, além dos secrets compartilhados `FLY_API_TOKEN`, `VERCEL_TOKEN` e `VERCEL_ORG_ID`. Não aponte staging para bancos, brokers ou tokens de produção.
+No environment `staging`, use credenciais isoladas: `STAGING_ESTOQUE_DATABASE_URL`, `STAGING_ESTOQUE_MIGRATION_DATABASE_URL`, `STAGING_FATURAMENTO_DATABASE_URL`, `STAGING_FATURAMENTO_MIGRATION_DATABASE_URL`, `STAGING_REDIS_URL`, `STAGING_RABBITMQ_URL`, `STAGING_JWT_SECRET` (≥32), `STAGING_ESTOQUE_SERVICE_TOKEN` (≥32), `STAGING_GATEWAY_SERVICE_TOKEN` (≥32) e `VERCEL_STAGING_PROJECT_ID`, além dos secrets compartilhados `FLY_API_TOKEN`, `VERCEL_TOKEN` e `VERCEL_ORG_ID`. Não aponte staging para bancos, brokers ou tokens de produção.
 
 ## Documentação técnica
 

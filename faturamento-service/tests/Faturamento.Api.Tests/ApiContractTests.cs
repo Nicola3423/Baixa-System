@@ -77,6 +77,63 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
     }
 
     [Fact]
+    public async Task Ready_DegradaGraciosamenteQuandoRabbitMqEstaIndisponivel()
+    {
+        _factory.SondaRabbitMq.EstaPronto = false;
+
+        var resposta = await _cliente.GetAsync("/ready");
+        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
+        Assert.Equal("degraded", corpo.GetProperty("status").GetString());
+        Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("database").GetString());
+        Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("redis").GetString());
+        Assert.Equal("degraded", corpo.GetProperty("checks").GetProperty("rabbitmq").GetString());
+        Assert.Contains(
+            "rabbitmq",
+            corpo.GetProperty("degradedDependencies").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    [Fact]
+    public async Task ImpressaoAssincrona_RetornaAcceptedERespeitaIdempotencia()
+    {
+        var notaId = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        using var requisicao = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
+        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+        requisicao.Headers.Add("Idempotency-Key", "async-print-123");
+
+        var resposta = await _cliente.SendAsync(requisicao);
+        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.Accepted, resposta.StatusCode);
+        Assert.Equal($"/api/notas/{notaId:D}", resposta.Headers.Location?.ToString());
+        Assert.Equal("PROCESSANDO", corpo.GetProperty("status").GetString());
+        Assert.False(resposta.Headers.Contains("Idempotency-Replayed"));
+
+        _factory.CasoUsoImpressaoAsync.Resultado = CasoUsoImpressaoAsyncFake.Aceito(reexecutado: true);
+        using var replayReq = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
+        replayReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+        replayReq.Headers.Add("Idempotency-Key", "async-print-123");
+
+        var replayResp = await _cliente.SendAsync(replayReq);
+        Assert.Equal(HttpStatusCode.Accepted, replayResp.StatusCode);
+        Assert.Equal("true", replayResp.Headers.GetValues("Idempotency-Replayed").Single());
+
+        using var semChave = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
+        semChave.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+        var erroChave = await _cliente.SendAsync(semChave);
+        Assert.Equal(HttpStatusCode.BadRequest, erroChave.StatusCode);
+
+        _factory.CasoUsoImpressaoAsync.Resultado =
+            Resultado<ImprimirNotaAsyncResultado>.Falha(ErrosDominio.ConflitoIdempotencia);
+        using var conflitoReq = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
+        conflitoReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+        conflitoReq.Headers.Add("Idempotency-Key", "async-print-123");
+        var conflitoResp = await _cliente.SendAsync(conflitoReq);
+        Assert.Equal(HttpStatusCode.Conflict, conflitoResp.StatusCode);
+    }
+
+    [Fact]
     public async Task Ready_RetornaServiceUnavailableQuandoBancoEstaIndisponivel()
     {
         _factory.SondaBanco.EstaPronto = false;

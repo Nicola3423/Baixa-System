@@ -11,3 +11,15 @@ public sealed record ImprimirNotaResultado(
     StatusNF Status,
     DateTimeOffset? FechadaEm,
     bool Reexecutado);
+
+/// <summary>
+/// Resultado da solicitação assíncrona de impressão via RabbitMQ e Transactional Outbox.
+/// </summary>
+public sealed record ImprimirNotaAsyncResultado(
+    Guid NotaId,
+    Guid OperacaoId,
+    long Numero,
+    string Status,
+    DateTimeOffset? FechadaEm,
+    string CorrelationId,
+    bool Reexecutado);

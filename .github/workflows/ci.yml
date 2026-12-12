@@ -85,12 +85,20 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4-management-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s --health-timeout 5s --health-retries 12
     env:
       ESTOQUE_TEST_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
       ESTOQUE_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
       FATURAMENTO_TEST_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
+      RABBITMQ_TEST_URL: amqp://guest:guest@127.0.0.1:5672/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -234,12 +242,20 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4-management-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s --health-timeout 5s --health-retries 12
     env:
       ESTOQUE_TEST_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
       ESTOQUE_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5433;Database=estoque_test;Username=estoque_test;Password=integration-only-password;SSL Mode=Disable
       FATURAMENTO_TEST_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       FATURAMENTO_MIGRATION_DATABASE_URL: Host=127.0.0.1;Port=5434;Database=faturamento_test;Username=faturamento_test;Password=integration-only-password;SSL Mode=Disable
       REDIS_TEST_URL: 127.0.0.1:6379,abortConnect=false
+      RABBITMQ_TEST_URL: amqp://guest:guest@127.0.0.1:5672/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

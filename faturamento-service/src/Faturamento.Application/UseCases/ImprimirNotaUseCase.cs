@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Faturamento.Application.DTOs;
@@ -24,13 +25,16 @@ public sealed class ImprimirNotaUseCase : IImprimirNotaUseCase
 
     private readonly IImpressaoRepository _repositorio;
     private readonly IEstoqueClient _estoqueClient;
+    private readonly IImpressaoAssincronaRepository? _repositorioAssincrono;
 
     public ImprimirNotaUseCase(
         IImpressaoRepository repositorio,
-        IEstoqueClient estoqueClient)
+        IEstoqueClient estoqueClient,
+        IImpressaoAssincronaRepository? repositorioAssincrono = null)
     {
         _repositorio = repositorio;
         _estoqueClient = estoqueClient;
+        _repositorioAssincrono = repositorioAssincrono;
     }
 
     public async Task<Resultado<ImprimirNotaResultado>> ExecutarAsync(
@@ -120,7 +124,8 @@ public sealed class ImprimirNotaUseCase : IImprimirNotaUseCase
                 await LiberarReservaParaRetentativaAsync(
                     notaId,
                     chaveNormalizada,
-                    hashRequisicao).ConfigureAwait(false);
+                    hashRequisicao,
+                    correlationId).ConfigureAwait(false);
             }
 
             return Resultado<ImprimirNotaResultado>.Falha(resultadoEstoque.Erro);
@@ -167,17 +172,31 @@ public sealed class ImprimirNotaUseCase : IImprimirNotaUseCase
     private async Task LiberarReservaParaRetentativaAsync(
         Guid notaId,
         string chaveIdempotencia,
-        string hashRequisicao)
+        string hashRequisicao,
+        string correlationId)
     {
         // Timeout, cancelamento e falhas de transporte não comprovam se a transação
         // remota no estoque foi confirmada. Mantém PROCESSING para bloquear edições
-        // na nota, mas expira o lease para permitir replay seguro imediato.
+        // na nota, mas expira o lease para permitir replay seguro imediato e agenda
+        // reconciliação assíncrona via Outbox/RabbitMQ.
         await _repositorio.LiberarReservaParaRetentativaAsync(
             notaId,
             EscopoIdempotencia,
             chaveIdempotencia,
             hashRequisicao,
             CancellationToken.None).ConfigureAwait(false);
+
+        if (_repositorioAssincrono is not null)
+        {
+            var atividade = Activity.Current;
+            await _repositorioAssincrono.EnfileirarReconciliacaoAsync(
+                notaId,
+                CriarChaveIdempotenciaDownstream(notaId),
+                string.IsNullOrWhiteSpace(correlationId) ? Guid.NewGuid().ToString("D") : correlationId,
+                atividade?.Id,
+                atividade?.TraceStateString,
+                CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     private static bool EhRejeicaoConfirmadaEstoque(Erro erro) =>

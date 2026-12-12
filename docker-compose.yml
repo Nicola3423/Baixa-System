@@ -43,6 +43,24 @@ services:
       timeout: 3s
       retries: 10
 
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-korpo}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-change-me-local}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    volumes:
+      - ./ops/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
   estoque-migrations:
     build:
       context: ./estoque-service
@@ -75,6 +93,11 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__Postgres: ${ESTOQUE_DATABASE_URL:-Host=estoque-db;Port=5432;Database=estoque_db;Username=nf_user;Password=change-me-local}
       Redis__ConnectionString: ${REDIS_URL:-redis:6379}
+      RabbitMq__ConnectionString: ${RABBITMQ_URL:-amqp://korpo:change-me-local@rabbitmq:5672/}
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__PrefetchCount: ${RABBITMQ_PREFETCH_COUNT:-10}
+      RabbitMq__ConsumerTimeoutSeconds: ${RABBITMQ_CONSUMER_TIMEOUT_SECONDS:-10}
+      RabbitMq__MaxRetries: ${RABBITMQ_MAX_RETRIES:-3}
       Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
       Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
@@ -89,6 +112,8 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_started
+      rabbitmq:
+        condition: service_started
 
   faturamento-service:
     build:
@@ -98,6 +123,11 @@ services:
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__Postgres: ${FATURAMENTO_DATABASE_URL:-Host=faturamento-db;Port=5432;Database=faturamento_db;Username=nf_user;Password=change-me-local}
       Redis__ConnectionString: ${REDIS_URL:-redis:6379}
+      RabbitMq__ConnectionString: ${RABBITMQ_URL:-amqp://korpo:change-me-local@rabbitmq:5672/}
+      RabbitMq__Enabled: ${RABBITMQ_ENABLED:-true}
+      RabbitMq__PrefetchCount: ${RABBITMQ_PREFETCH_COUNT:-10}
+      RabbitMq__ConsumerTimeoutSeconds: ${RABBITMQ_CONSUMER_TIMEOUT_SECONDS:-10}
+      RabbitMq__MaxRetries: ${RABBITMQ_MAX_RETRIES:-3}
       Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
       Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
@@ -112,6 +142,8 @@ services:
       faturamento-migrations:
         condition: service_completed_successfully
       redis:
+        condition: service_started
+      rabbitmq:
         condition: service_started
       estoque-service:
         condition: service_started
@@ -164,6 +196,16 @@ services:
         condition: service_healthy
       faturamento-service:
         condition: service_healthy
+      rabbitmq:
+        condition: service_started
+
+  jaeger:
+    image: jaegertracing/jaeger:2.10.0
+    profiles: [observability]
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+      - "4318:4318"
 
   grafana:
     image: grafana/grafana:12.1.0
@@ -179,10 +221,12 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+      - jaeger
 
 volumes:
   estoque_pg_data:
   faturamento_pg_data:
+  rabbitmq_data:
   frontend_node_modules:
   prometheus_data:
   grafana_data:

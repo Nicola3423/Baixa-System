@@ -79,6 +79,7 @@ jobs:
           ESTOQUE_DATABASE_URL: ${{ secrets.ESTOQUE_DATABASE_URL }}
           ESTOQUE_MIGRATION_DATABASE_URL: ${{ secrets.ESTOQUE_MIGRATION_DATABASE_URL }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
+          RABBITMQ_URL: ${{ secrets.RABBITMQ_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
           GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
@@ -87,6 +88,7 @@ jobs:
           test -n "$ESTOQUE_DATABASE_URL" || { echo "Secret ESTOQUE_DATABASE_URL is required." >&2; exit 1; }
           test -n "$ESTOQUE_MIGRATION_DATABASE_URL" || { echo "Secret ESTOQUE_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
           test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
+          test -n "$RABBITMQ_URL" || { echo "Secret RABBITMQ_URL is required." >&2; exit 1; }
           test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
           test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
           test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
@@ -94,6 +96,8 @@ jobs:
             ConnectionStrings__Postgres="$ESTOQUE_DATABASE_URL" \
             ESTOQUE_MIGRATION_DATABASE_URL="$ESTOQUE_MIGRATION_DATABASE_URL" \
             Redis__ConnectionString="$REDIS_URL" \
+            RabbitMq__ConnectionString="$RABBITMQ_URL" \
+            RabbitMq__Enabled="true" \
             Jwt__Secret="$JWT_SECRET" \
             ServiceAuth__BillingToken="$ESTOQUE_SERVICE_TOKEN" \
             GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
@@ -132,6 +136,7 @@ jobs:
           FATURAMENTO_DATABASE_URL: ${{ secrets.FATURAMENTO_DATABASE_URL }}
           FATURAMENTO_MIGRATION_DATABASE_URL: ${{ secrets.FATURAMENTO_MIGRATION_DATABASE_URL }}
           REDIS_URL: ${{ secrets.REDIS_URL }}
+          RABBITMQ_URL: ${{ secrets.RABBITMQ_URL }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
           GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
@@ -140,6 +145,7 @@ jobs:
           test -n "$FATURAMENTO_DATABASE_URL" || { echo "Secret FATURAMENTO_DATABASE_URL is required." >&2; exit 1; }
           test -n "$FATURAMENTO_MIGRATION_DATABASE_URL" || { echo "Secret FATURAMENTO_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
           test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
+          test -n "$RABBITMQ_URL" || { echo "Secret RABBITMQ_URL is required." >&2; exit 1; }
           test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
           test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
           test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
@@ -147,6 +153,8 @@ jobs:
             ConnectionStrings__Postgres="$FATURAMENTO_DATABASE_URL" \
             FATURAMENTO_MIGRATION_DATABASE_URL="$FATURAMENTO_MIGRATION_DATABASE_URL" \
             Redis__ConnectionString="$REDIS_URL" \
+            RabbitMq__ConnectionString="$RABBITMQ_URL" \
+            RabbitMq__Enabled="true" \
             Jwt__Secret="$JWT_SECRET" \
             Services__EstoqueServiceToken="$ESTOQUE_SERVICE_TOKEN" \
             GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"

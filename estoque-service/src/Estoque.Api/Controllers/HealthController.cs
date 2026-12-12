@@ -11,15 +11,18 @@ public sealed class HealthController : ControllerBase
     private static readonly TimeSpan TempoLimiteProntidao = TimeSpan.FromSeconds(5);
     private readonly IDatabaseReadinessProbe _bancoDados;
     private readonly IRedisReadinessProbe _redis;
+    private readonly IRabbitMqReadinessProbe _rabbitMq;
     private readonly ILogger<HealthController> _logger;
 
     public HealthController(
         IDatabaseReadinessProbe bancoDados,
         IRedisReadinessProbe redis,
+        IRabbitMqReadinessProbe rabbitMq,
         ILogger<HealthController> logger)
     {
         _bancoDados = bancoDados;
         _redis = redis;
+        _rabbitMq = rabbitMq;
         _logger = logger;
     }
 
@@ -46,21 +49,36 @@ public sealed class HealthController : ControllerBase
 
         var tarefaBanco = VerificarComSegurancaAsync("postgresql", _bancoDados.VerificarAsync, tempoLimite.Token);
         var tarefaRedis = VerificarComSegurancaAsync("redis", _redis.VerificarAsync, tempoLimite.Token);
-        await Task.WhenAll(tarefaBanco, tarefaRedis).ConfigureAwait(false);
+        var tarefaRabbitMq = VerificarComSegurancaAsync("rabbitmq", _rabbitMq.VerificarAsync, tempoLimite.Token);
+        await Task.WhenAll(tarefaBanco, tarefaRedis, tarefaRabbitMq).ConfigureAwait(false);
 
         var bancoPronto = await tarefaBanco.ConfigureAwait(false);
         var redisPronto = await tarefaRedis.ConfigureAwait(false);
+        var rabbitMqPronto = await tarefaRabbitMq.ConfigureAwait(false);
+
+        var degradadas = new List<string>();
+        if (!redisPronto)
+        {
+            degradadas.Add("redis");
+        }
+
+        if (!rabbitMqPronto)
+        {
+            degradadas.Add("rabbitmq");
+        }
+
         if (bancoPronto)
         {
             return Ok(new
             {
-                status = redisPronto ? "ok" : "degraded",
+                status = degradadas.Count == 0 ? "ok" : "degraded",
                 checks = new
                 {
                     database = "ok",
                     redis = redisPronto ? "ok" : "degraded",
+                    rabbitmq = rabbitMqPronto ? "ok" : "degraded",
                 },
-                degradedDependencies = redisPronto ? Array.Empty<string>() : ["redis"],
+                degradedDependencies = degradadas.ToArray(),
             });
         }
 
@@ -78,6 +96,7 @@ public sealed class HealthController : ControllerBase
         {
             database = bancoPronto ? "ok" : "error",
             redis = redisPronto ? "ok" : "degraded",
+            rabbitmq = rabbitMqPronto ? "ok" : "degraded",
         };
         Response.Headers.RetryAfter = "5";
 

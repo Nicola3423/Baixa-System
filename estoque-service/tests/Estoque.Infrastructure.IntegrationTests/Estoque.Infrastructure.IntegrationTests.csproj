@@ -11,6 +11,8 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Microsoft.Extensions.Configuration" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="Npgsql" Version="8.0.9" />
     <PackageReference Include="xunit" Version="2.9.3" />
@@ -20,6 +22,7 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Estoque.Application\Estoque.Application.csproj" />
     <ProjectReference Include="..\..\src\Estoque.Domain\Estoque.Domain.csproj" />
     <ProjectReference Include="..\..\src\Estoque.Infrastructure\Estoque.Infrastructure.csproj" />
   </ItemGroup>

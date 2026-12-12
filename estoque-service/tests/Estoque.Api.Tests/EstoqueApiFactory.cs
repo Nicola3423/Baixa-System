@@ -24,6 +24,7 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
     public RepositorioBaixaEstoqueFalso RepositorioBaixa { get; } = new();
     public SondaBancoFalsa SondaBanco { get; } = new();
     public SondaRedisFalsa SondaRedis { get; } = new();
+    public SondaRabbitMqFalsa SondaRabbitMq { get; } = new();
 
     public void ReiniciarFalsos()
     {
@@ -31,6 +32,7 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
         RepositorioBaixa.Reiniciar();
         SondaBanco.Reiniciar();
         SondaRedis.Reiniciar();
+        SondaRabbitMq.Reiniciar();
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -39,6 +41,7 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:Postgres",
             "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test");
         builder.UseSetting("Redis:ConnectionString", "127.0.0.1:1,abortConnect=false");
+        builder.UseSetting("RabbitMq:Enabled", "false");
         builder.UseSetting("Jwt:Issuer", Emissor);
         builder.UseSetting("Jwt:Audience", Audiencia);
         builder.UseSetting("Jwt:Secret", Segredo);
@@ -52,6 +55,7 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
                 ["ConnectionStrings:Postgres"] =
                     "Host=127.0.0.1;Port=1;Database=test;Username=test;Password=test",
                 ["Redis:ConnectionString"] = "127.0.0.1:1,abortConnect=false",
+                ["RabbitMq:Enabled"] = "false",
                 ["Jwt:Issuer"] = Emissor,
                 ["Jwt:Audience"] = Audiencia,
                 ["Jwt:Secret"] = Segredo,
@@ -66,10 +70,12 @@ public sealed class EstoqueApiFactory : WebApplicationFactory<Program>
             servicos.RemoveAll<IEstoqueBaixaRepository>();
             servicos.RemoveAll<IDatabaseReadinessProbe>();
             servicos.RemoveAll<IRedisReadinessProbe>();
+            servicos.RemoveAll<IRabbitMqReadinessProbe>();
             servicos.AddSingleton<IProdutoRepository>(Repositorio);
             servicos.AddSingleton<IEstoqueBaixaRepository>(RepositorioBaixa);
             servicos.AddSingleton<IDatabaseReadinessProbe>(SondaBanco);
             servicos.AddSingleton<IRedisReadinessProbe>(SondaRedis);
+            servicos.AddSingleton<IRabbitMqReadinessProbe>(SondaRabbitMq);
         });
     }
 }
@@ -203,6 +209,23 @@ public sealed class SondaBancoFalsa : IDatabaseReadinessProbe
 }
 
 public sealed class SondaRedisFalsa : IRedisReadinessProbe
+{
+    public bool EstaPronto { get; set; } = true;
+    public Exception? ExcecaoLancar { get; set; }
+
+    public void Reiniciar()
+    {
+        EstaPronto = true;
+        ExcecaoLancar = null;
+    }
+
+    public Task<bool> VerificarAsync(CancellationToken cancellationToken) =>
+        ExcecaoLancar is null
+            ? Task.FromResult(EstaPronto)
+            : Task.FromException<bool>(ExcecaoLancar);
+}
+
+public sealed class SondaRabbitMqFalsa : IRabbitMqReadinessProbe
 {
     public bool EstaPronto { get; set; } = true;
     public Exception? ExcecaoLancar { get; set; }

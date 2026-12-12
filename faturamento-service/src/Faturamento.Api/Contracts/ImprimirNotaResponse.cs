@@ -7,3 +7,11 @@ public sealed record ImprimirNotaResponse(
     long Numero,
     string Status,
     [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm);
+
+public sealed record ImprimirNotaAsyncResponse(
+    Guid NotaId,
+    Guid OperacaoId,
+    long Numero,
+    string Status,
+    [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm,
+    string CorrelationId);
