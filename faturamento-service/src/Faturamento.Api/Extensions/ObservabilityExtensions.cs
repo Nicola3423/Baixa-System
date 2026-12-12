@@ -1,4 +1,3 @@
-using Faturamento.Infrastructure.HttpClients;
 using Faturamento.Infrastructure.Messaging;
 using Npgsql;
 using OpenTelemetry.Metrics;
@@ -35,7 +34,6 @@ internal static class ObservabilityExtensions
                     .AddSource(MessagingTelemetry.NomeFonteAtividade)
                     .AddAspNetCoreInstrumentation(opcoes =>
                         opcoes.Filter = contexto => contexto.Request.Path != "/metrics")
-                    .AddHttpClientInstrumentation()
                     .AddNpgsql();
                 if (endpointOtlp is not null)
                 {
@@ -46,7 +44,7 @@ internal static class ObservabilityExtensions
             {
                 metricas
                     .AddAspNetCoreInstrumentation()
-                    .AddMeter("Npgsql", EstoqueResiliencePolicy.NomeMedidor, MessagingTelemetry.NomeMedidor)
+                    .AddMeter("Npgsql", MessagingTelemetry.NomeMedidor)
                     .AddPrometheusExporter();
                 if (endpointOtlp is not null)
                 {

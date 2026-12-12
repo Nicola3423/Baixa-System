@@ -13,23 +13,21 @@ public sealed class NotaUseCases
     public const int MaximoItens = 100;
 
     private readonly INotaRepository _repositorio;
-    private readonly IEstoqueClient _estoqueClient;
+    private readonly IProdutoCatalogoRepository _catalogoProdutos;
     private readonly TimeProvider _provedorTempo;
 
     public NotaUseCases(
         INotaRepository repositorio,
-        IEstoqueClient estoqueClient,
+        IProdutoCatalogoRepository catalogoProdutos,
         TimeProvider provedorTempo)
     {
         _repositorio = repositorio;
-        _estoqueClient = estoqueClient;
+        _catalogoProdutos = catalogoProdutos;
         _provedorTempo = provedorTempo;
     }
 
     public async Task<Resultado<NotaFiscalDto>> CriarAsync(
         CriarNotaCommand comando,
-        string correlationId,
-        string? autorizacao,
         CancellationToken cancellationToken)
     {
         var notaId = Guid.NewGuid();
@@ -38,8 +36,6 @@ public sealed class NotaUseCases
             notaId,
             comando.Itens,
             agora,
-            correlationId,
-            autorizacao,
             cancellationToken).ConfigureAwait(false);
         if (itens.EhFalha)
         {
@@ -109,8 +105,6 @@ public sealed class NotaUseCases
 
     public async Task<Resultado<NotaFiscalDto>> AtualizarAsync(
         AtualizarNotaCommand comando,
-        string correlationId,
-        string? autorizacao,
         CancellationToken cancellationToken)
     {
         if (comando.Id == Guid.Empty)
@@ -123,8 +117,6 @@ public sealed class NotaUseCases
             comando.Id,
             comando.Itens,
             agora,
-            correlationId,
-            autorizacao,
             cancellationToken).ConfigureAwait(false);
         if (itens.EhFalha)
         {
@@ -150,8 +142,6 @@ public sealed class NotaUseCases
         Guid notaId,
         IReadOnlyList<NotaItemCommand>? comandos,
         DateTimeOffset agora,
-        string correlationId,
-        string? autorizacao,
         CancellationToken cancellationToken)
     {
         if (comandos is null || comandos.Count == 0)
@@ -179,13 +169,10 @@ public sealed class NotaUseCases
             return Resultado<IReadOnlyList<ItemNota>>.Falha(ErrosDominio.QuantidadeItemInvalida);
         }
 
-        // O serviço de estoque é dono dos metadados de produto. Código e descrição
-        // enviados pelo cliente são ignorados propositalmente e nunca chegam à persistência.
-        // Esta chamada de rede termina antes de o repositório abrir sua transação curta no banco.
-        var resolvidos = await _estoqueClient.ResolverProdutosAsync(
+        // Os metadados autoritativos do produto são resolvidos na projeção local CQRS
+        // replicada via eventos RabbitMQ (`estoque.produto.*`), sem chamadas HTTP entre serviços.
+        var resolvidos = await _catalogoProdutos.ResolverAtivosAsync(
             comandos.Select(comando => comando.ProdutoId).ToArray(),
-            correlationId,
-            autorizacao,
             cancellationToken).ConfigureAwait(false);
         if (resolvidos.EhFalha)
         {

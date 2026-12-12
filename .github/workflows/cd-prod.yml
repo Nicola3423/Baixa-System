@@ -1,4 +1,4 @@
-name: CD - Production
+name: CD - Production (Azure)
 
 on:
   workflow_dispatch:
@@ -8,17 +8,18 @@ on:
         required: true
         type: string
       confirm:
-        description: Digite DEPLOY para confirmar a promocao em producao
+        description: Digite DEPLOY para confirmar a promocao em producao na Azure
         required: true
         type: string
 
 permissions:
+  id-token: write
   contents: read
   actions: read
   deployments: write
 
 concurrency:
-  group: production-deploy
+  group: production-deploy-azure
   cancel-in-progress: false
 
 jobs:
@@ -60,213 +61,176 @@ jobs:
           }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
-  deploy-estoque:
-    name: Deploy estoque-service
+  build-and-push:
+    name: Build and push immutable SHA images to ACR (production)
     needs: validate
     runs-on: ubuntu-latest
     environment: production
+    outputs:
+      acr_login_server: ${{ steps.acr.outputs.login_server }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
-      - uses: superfly/flyctl-actions/setup-flyctl@1.6
-        with:
-          version: 0.4.76
-      - name: Stage estoque runtime and migration secrets
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
-          ESTOQUE_DATABASE_URL: ${{ secrets.ESTOQUE_DATABASE_URL }}
-          ESTOQUE_MIGRATION_DATABASE_URL: ${{ secrets.ESTOQUE_MIGRATION_DATABASE_URL }}
-          REDIS_URL: ${{ secrets.REDIS_URL }}
-          RABBITMQ_URL: ${{ secrets.RABBITMQ_URL }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
-          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
-        run: |
-          test -n "$ESTOQUE_FLY_APP" || { echo "Repository variable ESTOQUE_FLY_APP is required." >&2; exit 1; }
-          test -n "$ESTOQUE_DATABASE_URL" || { echo "Secret ESTOQUE_DATABASE_URL is required." >&2; exit 1; }
-          test -n "$ESTOQUE_MIGRATION_DATABASE_URL" || { echo "Secret ESTOQUE_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
-          test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
-          test -n "$RABBITMQ_URL" || { echo "Secret RABBITMQ_URL is required." >&2; exit 1; }
-          test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
-          test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
-          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
-          flyctl secrets set --stage --app "$ESTOQUE_FLY_APP" \
-            ConnectionStrings__Postgres="$ESTOQUE_DATABASE_URL" \
-            ESTOQUE_MIGRATION_DATABASE_URL="$ESTOQUE_MIGRATION_DATABASE_URL" \
-            Redis__ConnectionString="$REDIS_URL" \
-            RabbitMq__ConnectionString="$RABBITMQ_URL" \
-            RabbitMq__Enabled="true" \
-            Jwt__Secret="$JWT_SECRET" \
-            ServiceAuth__BillingToken="$ESTOQUE_SERVICE_TOKEN" \
-            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
-      - name: Deploy estoque
-        working-directory: estoque-service
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
-        run: |
-          test -n "$ESTOQUE_FLY_APP" || { echo "Repository variable ESTOQUE_FLY_APP is required." >&2; exit 1; }
-          flyctl deploy --remote-only --app "$ESTOQUE_FLY_APP"
-      - name: Validate estoque readiness
-        env:
-          ESTOQUE_FLY_APP: ${{ vars.ESTOQUE_FLY_APP }}
-          READY_URL: ${{ vars.ESTOQUE_READY_URL }}
-        run: |
-          READY_URL=${READY_URL:-https://${ESTOQUE_FLY_APP}.fly.dev/ready}
-          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$READY_URL" > /dev/null
 
-  deploy-faturamento:
-    name: Deploy faturamento-service
-    needs: [validate, deploy-estoque]
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push container images to ACR
+        id: acr
+        env:
+          ACR_NAME: ${{ vars.AZURE_ACR_NAME }}
+          IMAGE_TAG: ${{ needs.validate.outputs.sha }}
+        run: |
+          test -n "$ACR_NAME" || { echo "Variable AZURE_ACR_NAME is required." >&2; exit 1; }
+          LOGIN_SERVER=$(az acr show --name "$ACR_NAME" --query loginServer -o tsv)
+          az acr build --registry "$ACR_NAME" --image "estoque-service:${IMAGE_TAG}" ./estoque-service
+          az acr build --registry "$ACR_NAME" --image "faturamento-service:${IMAGE_TAG}" ./faturamento-service
+          az acr build --registry "$ACR_NAME" --image "api-gateway:${IMAGE_TAG}" ./api-gateway
+          echo "login_server=$LOGIN_SERVER" >> "$GITHUB_OUTPUT"
+
+  deploy-backend:
+    name: Run migrations and update Azure Container Apps (production)
+    needs: [validate, build-and-push]
+    runs-on: ubuntu-latest
+    environment: production
+    outputs:
+      gateway_url: ${{ steps.endpoints.outputs.gateway_url }}
+      frontend_url: ${{ steps.endpoints.outputs.frontend_url }}
+    steps:
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run EF Core migration jobs
+        env:
+          RG_NAME: ${{ vars.AZURE_RESOURCE_GROUP }}
+          ACR_SERVER: ${{ needs.build-and-push.outputs.acr_login_server }}
+          IMAGE_TAG: ${{ needs.validate.outputs.sha }}
+          ESTOQUE_JOB: ${{ vars.AZURE_ESTOQUE_MIGRATION_JOB }}
+          FATURAMENTO_JOB: ${{ vars.AZURE_FATURAMENTO_MIGRATION_JOB }}
+        run: |
+          test -n "$RG_NAME" || { echo "Variable AZURE_RESOURCE_GROUP is required." >&2; exit 1; }
+          test -n "$ESTOQUE_JOB" || { echo "Variable AZURE_ESTOQUE_MIGRATION_JOB is required." >&2; exit 1; }
+          test -n "$FATURAMENTO_JOB" || { echo "Variable AZURE_FATURAMENTO_MIGRATION_JOB is required." >&2; exit 1; }
+
+          run_job() {
+            local job_name="$1"
+            local image="$2"
+            az containerapp job update --name "$job_name" --resource-group "$RG_NAME" --image "$image" > /dev/null
+            local exec_name
+            exec_name=$(az containerapp job start --name "$job_name" --resource-group "$RG_NAME" --query name -o tsv)
+            echo "Started job $job_name execution $exec_name"
+            for _ in $(seq 1 36); do
+              status=$(az containerapp job execution show --name "$job_name" --resource-group "$RG_NAME" --job-execution-name "$exec_name" --query properties.status -o tsv)
+              echo "Job $job_name ($exec_name) status: $status"
+              if [ "$status" = "Succeeded" ]; then return 0; fi
+              if [ "$status" = "Failed" ]; then exit 1; fi
+              sleep 5
+            done
+            echo "Timed out waiting for migration job $job_name" >&2
+            exit 1
+          }
+
+          run_job "$ESTOQUE_JOB" "${ACR_SERVER}/estoque-service:${IMAGE_TAG}"
+          run_job "$FATURAMENTO_JOB" "${ACR_SERVER}/faturamento-service:${IMAGE_TAG}"
+
+      - name: Update estoque, faturamento, and api-gateway Container Apps
+        id: endpoints
+        env:
+          RG_NAME: ${{ vars.AZURE_RESOURCE_GROUP }}
+          ACR_SERVER: ${{ needs.build-and-push.outputs.acr_login_server }}
+          IMAGE_TAG: ${{ needs.validate.outputs.sha }}
+          ESTOQUE_APP: ${{ vars.AZURE_ESTOQUE_APP_NAME }}
+          FATURAMENTO_APP: ${{ vars.AZURE_FATURAMENTO_APP_NAME }}
+          GATEWAY_APP: ${{ vars.AZURE_GATEWAY_APP_NAME }}
+          SWA_NAME: ${{ vars.AZURE_STATIC_WEB_APP_NAME }}
+        run: |
+          test -n "$ESTOQUE_APP" || { echo "Variable AZURE_ESTOQUE_APP_NAME is required." >&2; exit 1; }
+          test -n "$FATURAMENTO_APP" || { echo "Variable AZURE_FATURAMENTO_APP_NAME is required." >&2; exit 1; }
+          test -n "$GATEWAY_APP" || { echo "Variable AZURE_GATEWAY_APP_NAME is required." >&2; exit 1; }
+          test -n "$SWA_NAME" || { echo "Variable AZURE_STATIC_WEB_APP_NAME is required." >&2; exit 1; }
+
+          az containerapp update --name "$ESTOQUE_APP" --resource-group "$RG_NAME" \
+            --image "${ACR_SERVER}/estoque-service:${IMAGE_TAG}" > /dev/null
+          az containerapp update --name "$FATURAMENTO_APP" --resource-group "$RG_NAME" \
+            --image "${ACR_SERVER}/faturamento-service:${IMAGE_TAG}" > /dev/null
+          az containerapp update --name "$GATEWAY_APP" --resource-group "$RG_NAME" \
+            --image "${ACR_SERVER}/api-gateway:${IMAGE_TAG}" > /dev/null
+
+          GATEWAY_FQDN=$(az containerapp show --name "$GATEWAY_APP" --resource-group "$RG_NAME" --query properties.configuration.ingress.fqdn -o tsv)
+          FRONTEND_HOST=$(az staticwebapp show --name "$SWA_NAME" --resource-group "$RG_NAME" --query defaultHostname -o tsv)
+          echo "gateway_url=https://${GATEWAY_FQDN}" >> "$GITHUB_OUTPUT"
+          echo "frontend_url=https://${FRONTEND_HOST}" >> "$GITHUB_OUTPUT"
+
+  deploy-frontend-and-smoke:
+    name: Deploy Angular SPA to Azure Static Web Apps and run production smoke test
+    needs: [validate, deploy-backend]
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.sha }}
-      - uses: superfly/flyctl-actions/setup-flyctl@1.6
-        with:
-          version: 0.4.76
-      - name: Stage faturamento runtime and migration secrets
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
-          FATURAMENTO_DATABASE_URL: ${{ secrets.FATURAMENTO_DATABASE_URL }}
-          FATURAMENTO_MIGRATION_DATABASE_URL: ${{ secrets.FATURAMENTO_MIGRATION_DATABASE_URL }}
-          REDIS_URL: ${{ secrets.REDIS_URL }}
-          RABBITMQ_URL: ${{ secrets.RABBITMQ_URL }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          ESTOQUE_SERVICE_TOKEN: ${{ secrets.ESTOQUE_SERVICE_TOKEN }}
-          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
-        run: |
-          test -n "$FATURAMENTO_FLY_APP" || { echo "Repository variable FATURAMENTO_FLY_APP is required." >&2; exit 1; }
-          test -n "$FATURAMENTO_DATABASE_URL" || { echo "Secret FATURAMENTO_DATABASE_URL is required." >&2; exit 1; }
-          test -n "$FATURAMENTO_MIGRATION_DATABASE_URL" || { echo "Secret FATURAMENTO_MIGRATION_DATABASE_URL is required." >&2; exit 1; }
-          test -n "$REDIS_URL" || { echo "Secret REDIS_URL is required." >&2; exit 1; }
-          test -n "$RABBITMQ_URL" || { echo "Secret RABBITMQ_URL is required." >&2; exit 1; }
-          test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
-          test ${#ESTOQUE_SERVICE_TOKEN} -ge 32 || { echo "Secret ESTOQUE_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
-          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
-          flyctl secrets set --stage --app "$FATURAMENTO_FLY_APP" \
-            ConnectionStrings__Postgres="$FATURAMENTO_DATABASE_URL" \
-            FATURAMENTO_MIGRATION_DATABASE_URL="$FATURAMENTO_MIGRATION_DATABASE_URL" \
-            Redis__ConnectionString="$REDIS_URL" \
-            RabbitMq__ConnectionString="$RABBITMQ_URL" \
-            RabbitMq__Enabled="true" \
-            Jwt__Secret="$JWT_SECRET" \
-            Services__EstoqueServiceToken="$ESTOQUE_SERVICE_TOKEN" \
-            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
-      - name: Deploy faturamento
-        working-directory: faturamento-service
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
-        run: |
-          test -n "$FATURAMENTO_FLY_APP" || { echo "Repository variable FATURAMENTO_FLY_APP is required." >&2; exit 1; }
-          flyctl deploy --remote-only --app "$FATURAMENTO_FLY_APP"
-      - name: Validate faturamento readiness
-        env:
-          FATURAMENTO_FLY_APP: ${{ vars.FATURAMENTO_FLY_APP }}
-          READY_URL: ${{ vars.FATURAMENTO_READY_URL }}
-        run: |
-          READY_URL=${READY_URL:-https://${FATURAMENTO_FLY_APP}.fly.dev/ready}
-          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$READY_URL" > /dev/null
-
-  deploy-gateway:
-    name: Deploy API Gateway
-    needs: [validate, deploy-faturamento]
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - uses: superfly/flyctl-actions/setup-flyctl@1.6
-        with:
-          version: 0.4.76
       - uses: actions/setup-node@v4
         with:
           node-version: 20.19.0
-      - name: Stage gateway service token
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Angular production bundle for Azure Static Web Apps
+        working-directory: frontend
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
-          GATEWAY_SERVICE_TOKEN: ${{ secrets.GATEWAY_SERVICE_TOKEN }}
+          ANGULAR_CONFIGURATION: production
+          API_GATEWAY_URL: ${{ needs.deploy-backend.outputs.gateway_url }}
         run: |
-          test -n "$GATEWAY_FLY_APP" || { echo "Repository variable GATEWAY_FLY_APP is required." >&2; exit 1; }
-          test ${#GATEWAY_SERVICE_TOKEN} -ge 32 || { echo "Secret GATEWAY_SERVICE_TOKEN must have at least 32 characters." >&2; exit 1; }
-          flyctl secrets set --stage --app "$GATEWAY_FLY_APP" \
-            GATEWAY_SERVICE_TOKEN="$GATEWAY_SERVICE_TOKEN"
-      - name: Deploy gateway
-        working-directory: api-gateway
+          npm ci --no-audit --no-fund
+          npm run build:azure
+
+      - name: Deploy to Azure Static Web Apps
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_SWA_DEPLOYMENT_TOKEN }}
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          action: upload
+          app_location: frontend/dist/frontend/browser
+          skip_app_build: true
+
+      - name: Smoke test Azure production Gateway, CORS, and SPA CSP
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
-        run: |
-          test -n "$GATEWAY_FLY_APP" || { echo "Repository variable GATEWAY_FLY_APP is required." >&2; exit 1; }
-          flyctl deploy --remote-only --app "$GATEWAY_FLY_APP"
-      - name: Validate gateway health
-        env:
-          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
-          HEALTH_URL: ${{ vars.GATEWAY_HEALTH_URL }}
-        run: |
-          HEALTH_URL=${HEALTH_URL:-https://${GATEWAY_FLY_APP}.fly.dev/health}
-          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 "$HEALTH_URL" > /dev/null
-      - name: Validate authenticated routes and CORS through the gateway
-        env:
-          GATEWAY_FLY_APP: ${{ vars.GATEWAY_FLY_APP }}
+          GATEWAY_URL: ${{ needs.deploy-backend.outputs.gateway_url }}
+          FRONTEND_URL: ${{ needs.deploy-backend.outputs.frontend_url }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
         run: |
           test ${#JWT_SECRET} -ge 32 || { echo "Secret JWT_SECRET must have at least 32 characters." >&2; exit 1; }
-          TOKEN=$(NODE_ENV=ci node frontend/tools/generate-dev-jwt.mjs cd-production-smoke)
-          BASE_URL="https://${GATEWAY_FLY_APP}.fly.dev"
-          CORRELATION_ID="cd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          TOKEN=$(NODE_ENV=ci node frontend/tools/generate-dev-jwt.mjs cd-production-azure-smoke)
+          CORRELATION_ID="cd-prod-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          curl --fail --silent --show-error --retry 12 --retry-delay 5 --retry-all-errors --max-time 10 \
+            "$GATEWAY_URL/health" > /dev/null
           curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
             -D "$RUNNER_TEMP/produtos-headers.txt" \
             -H "Authorization: Bearer $TOKEN" \
             -H "X-Correlation-ID: $CORRELATION_ID" \
-            "$BASE_URL/api/produtos?limit=1" > /dev/null
+            "$GATEWAY_URL/api/produtos?limit=1" > /dev/null
           curl --fail --silent --show-error --retry 6 --retry-delay 3 --retry-all-errors --max-time 15 \
             -H "Authorization: Bearer $TOKEN" \
             -H "X-Correlation-ID: $CORRELATION_ID" \
-            "$BASE_URL/api/notas?limit=1" > /dev/null
+            "$GATEWAY_URL/api/notas?limit=1" > /dev/null
           curl --fail --silent --show-error --max-time 10 -X OPTIONS \
             -D "$RUNNER_TEMP/cors-headers.txt" \
-            -H "Origin: https://korp-notas-fiscais.vercel.app" \
+            -H "Origin: $FRONTEND_URL" \
             -H "Access-Control-Request-Method: GET" \
-            "$BASE_URL/api/produtos" > /dev/null
+            "$GATEWAY_URL/api/produtos" > /dev/null
           grep -qi "^X-Correlation-ID: $CORRELATION_ID" "$RUNNER_TEMP/produtos-headers.txt"
-          grep -qi '^Access-Control-Allow-Origin: https://korp-notas-fiscais.vercel.app' "$RUNNER_TEMP/cors-headers.txt"
-
-  deploy-frontend:
-    name: Deploy frontend to Vercel
-    needs: [validate, deploy-gateway]
-    runs-on: ubuntu-latest
-    environment: production
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - name: Deploy production frontend
-        id: vercel
-        uses: amondnet/vercel-action@v42
-        with:
-          vercel-token: ${{ secrets.VERCEL_TOKEN }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
-          vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-          vercel-args: --prod
-          working-directory: frontend
-      - name: Validate deployed frontend
-        env:
-          FRONTEND_URL: ${{ steps.vercel.outputs.preview-url }}
-        run: |
-          test -n "$FRONTEND_URL" || { echo "Vercel did not return the deployment URL." >&2; exit 1; }
-          curl --fail --silent --show-error --retry 8 --retry-delay 3 --retry-all-errors --max-time 10 "https://${FRONTEND_URL#https://}" > /dev/null
+          grep -qi "^Access-Control-Allow-Origin: $FRONTEND_URL" "$RUNNER_TEMP/cors-headers.txt"
           curl --fail --silent --show-error --retry 8 --retry-delay 3 --retry-all-errors --max-time 10 \
-            -D "$RUNNER_TEMP/frontend-production-headers.txt" \
-            https://korp-notas-fiscais.vercel.app/ > /dev/null
-          grep -qi '^Content-Security-Policy:.*https://korp-api-gateway.fly.dev' \
-            "$RUNNER_TEMP/frontend-production-headers.txt"
+            -D "$RUNNER_TEMP/frontend-prod-headers.txt" \
+            "$FRONTEND_URL/" > /dev/null
+          grep -qi "^Content-Security-Policy:.*$GATEWAY_URL" "$RUNNER_TEMP/frontend-prod-headers.txt"

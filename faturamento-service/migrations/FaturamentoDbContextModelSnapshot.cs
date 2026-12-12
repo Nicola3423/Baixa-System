@@ -330,6 +330,51 @@ namespace Faturamento.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ProdutoCatalogoRegistro", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Ativo")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("ativo");
+
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("atualizado_em")
+                        .HasDefaultValueSql("clock_timestamp()");
+
+                    b.Property<string>("Codigo")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("codigo");
+
+                    b.Property<string>("Descricao")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("descricao");
+
+                    b.Property<long>("Versao")
+                        .HasColumnType("bigint")
+                        .HasColumnName("versao");
+
+                    b.HasKey("Id")
+                        .HasName("produtos_catalogo_pkey");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("ix_produtos_catalogo_ativo_id")
+                        .HasFilter("ativo = true");
+
+                    b.ToTable("produtos_catalogo", (string)null);
+                });
+
             modelBuilder.Entity("Faturamento.Infrastructure.Persistence.ItemNotaRegistro", b =>
                 {
                     b.HasOne("Faturamento.Infrastructure.Persistence.NotaFiscalRegistro", "NotaFiscal")

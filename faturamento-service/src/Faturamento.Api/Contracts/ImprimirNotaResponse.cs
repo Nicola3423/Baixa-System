@@ -2,12 +2,6 @@ using System.Text.Json.Serialization;
 
 namespace Faturamento.Api.Contracts;
 
-public sealed record ImprimirNotaResponse(
-    Guid Id,
-    long Numero,
-    string Status,
-    [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm);
-
 public sealed record ImprimirNotaAsyncResponse(
     Guid NotaId,
     Guid OperacaoId,
@@ -15,3 +9,12 @@ public sealed record ImprimirNotaAsyncResponse(
     string Status,
     [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm,
     string CorrelationId);
+
+public sealed record StatusImpressaoNotaResponse(
+    Guid NotaId,
+    long Numero,
+    string StatusNota,
+    string StatusImpressao,
+    [property: JsonPropertyName("fechadaAt")] DateTimeOffset? FechadaEm,
+    string? ErroCodigo,
+    string? ErroMensagem);

@@ -1,4 +1,5 @@
 export type StatusNF = 'ABERTA' | 'FECHADA';
+export type StatusImpressao = 'PENDENTE' | 'PROCESSANDO' | 'CONCLUIDA' | 'FALHA';
 
 export interface ItemNota {
   id: string;
@@ -34,8 +35,20 @@ export interface CreateNotaRequest {
 export type UpdateNotaRequest = CreateNotaRequest;
 
 export interface ImprimirNotaResponse {
-  id: string;
+  notaId: string;
+  operacaoId: string;
   numero: number;
-  status: StatusNF;
+  status: 'PROCESSANDO' | StatusNF;
   fechadaAt: string | null;
+  correlationId: string;
+}
+
+export interface StatusImpressaoNota {
+  notaId: string;
+  numero: number;
+  statusNota: StatusNF;
+  statusImpressao: StatusImpressao;
+  fechadaAt: string | null;
+  erroCodigo: string | null;
+  erroMensagem: string | null;
 }

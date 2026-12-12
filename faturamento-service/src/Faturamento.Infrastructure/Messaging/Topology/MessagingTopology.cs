@@ -10,11 +10,15 @@ public static class MessagingTopology
 
     public const string FilaBaixaSolicitada = "estoque.baixa.solicitada";
     public const string FilaBaixaResultado = "faturamento.baixa.resultado";
+    public const string FilaProdutosCatalogo = "faturamento.produtos.catalogo";
 
     public const string RkBaixaSolicitada = "faturamento.baixa.solicitada";
     public const string RkNotaFechada = "faturamento.nota.fechada";
     public const string RkBaixaConfirmada = "estoque.baixa.confirmada";
     public const string RkBaixaRejeitada = "estoque.baixa.rejeitada";
+    public const string RkProdutoCriado = "estoque.produto.criado";
+    public const string RkProdutoAtualizado = "estoque.produto.atualizado";
+    public const string RkProdutoRemovido = "estoque.produto.removido";
 
     public static readonly IReadOnlyList<RetryNivel> NiveisRetry = Array.AsReadOnly(
     [
@@ -93,6 +97,12 @@ public static class MessagingTopology
             canal,
             FilaBaixaResultado,
             [RkBaixaConfirmada, RkBaixaRejeitada],
+            cancellationToken).ConfigureAwait(false);
+
+        await DeclararConjuntoFilaAsync(
+            canal,
+            FilaProdutosCatalogo,
+            [RkProdutoCriado, RkProdutoAtualizado, RkProdutoRemovido],
             cancellationToken).ConfigureAwait(false);
     }
 

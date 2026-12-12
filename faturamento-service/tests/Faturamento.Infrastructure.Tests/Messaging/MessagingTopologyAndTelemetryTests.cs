@@ -12,6 +12,8 @@ public sealed class MessagingTopologyAndTelemetryTests
     public void MessagingTopologyETelemetry_PropagaTraceW3CECalculaFilas()
     {
         Assert.Equal("faturamento.baixa.resultado.dlq", MessagingTopology.ObterNomeDlq(MessagingTopology.FilaBaixaResultado));
+        Assert.Equal("faturamento.produtos.catalogo.dlq", MessagingTopology.ObterNomeDlq(MessagingTopology.FilaProdutosCatalogo));
+        Assert.Equal("faturamento.produtos.catalogo.retry.1s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaProdutosCatalogo, 1));
         Assert.Equal("faturamento.baixa.resultado.retry.1s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaResultado, 1));
         Assert.Equal("faturamento.baixa.resultado.retry.5s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaResultado, 2));
         Assert.Equal("faturamento.baixa.resultado.retry.30s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaResultado, 3));

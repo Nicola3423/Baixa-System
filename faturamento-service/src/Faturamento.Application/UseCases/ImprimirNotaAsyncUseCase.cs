@@ -14,10 +14,17 @@ public interface IImprimirNotaAsyncUseCase
         string? chaveIdempotencia,
         string correlationId,
         CancellationToken cancellationToken);
+
+    Task<Resultado<StatusImpressaoNotaDto>> ObterStatusAsync(
+        Guid notaId,
+        CancellationToken cancellationToken);
 }
 
 public sealed class ImprimirNotaAsyncUseCase : IImprimirNotaAsyncUseCase
 {
+    public const string EscopoIdempotencia = "notas-fiscais.imprimir";
+    public const int TamanhoMaximoChaveIdempotencia = 255;
+
     private readonly IImpressaoAssincronaRepository _repositorio;
 
     public ImprimirNotaAsyncUseCase(IImpressaoAssincronaRepository repositorio)
@@ -44,7 +51,7 @@ public sealed class ImprimirNotaAsyncUseCase : IImprimirNotaAsyncUseCase
         }
 
         var chaveNormalizada = chaveIdempotencia.Trim();
-        if (chaveNormalizada.Length > ImprimirNotaUseCase.TamanhoMaximoChaveIdempotencia ||
+        if (chaveNormalizada.Length > TamanhoMaximoChaveIdempotencia ||
             chaveNormalizada.Any(char.IsControl))
         {
             return Resultado<ImprimirNotaAsyncResultado>.Falha(
@@ -59,10 +66,10 @@ public sealed class ImprimirNotaAsyncUseCase : IImprimirNotaAsyncUseCase
 
         var reserva = await _repositorio.SolicitarImpressaoAssincronaAsync(
             notaId,
-            ImprimirNotaUseCase.EscopoIdempotencia,
+            EscopoIdempotencia,
             chaveNormalizada,
             hashRequisicao,
-            ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+            CriarChaveIdempotenciaDownstream(notaId),
             correlationNormalizado,
             atividade?.Id,
             atividade?.TraceStateString,
@@ -83,6 +90,16 @@ public sealed class ImprimirNotaAsyncUseCase : IImprimirNotaAsyncUseCase
             correlationNormalizado,
             valor.Reexecutado));
     }
+
+    public Task<Resultado<StatusImpressaoNotaDto>> ObterStatusAsync(
+        Guid notaId,
+        CancellationToken cancellationToken) =>
+        notaId == Guid.Empty
+            ? Task.FromResult(Resultado<StatusImpressaoNotaDto>.Falha(ErrosDominio.IdNotaInvalido))
+            : _repositorio.ObterStatusImpressaoAsync(notaId, cancellationToken);
+
+    public static string CriarChaveIdempotenciaDownstream(Guid notaId) =>
+        $"nf-impressao:{notaId:D}";
 
     public static string CalcularHashRequisicao(Guid notaId)
     {

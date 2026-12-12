@@ -1,4 +1,5 @@
 using System.Data;
+using Faturamento.Application.DTOs;
 using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
@@ -11,7 +12,7 @@ using NpgsqlTypes;
 namespace Faturamento.Infrastructure.Repositories;
 
 /// <summary>
-/// Repositório ADO.NET (Npgsql) para o fluxo assíncrono de impressão via Outbox/Inbox e eventos RabbitMQ.
+/// Repositório ADO.NET (Npgsql) para a Saga 100% assíncrona de impressão via Outbox/Inbox e eventos RabbitMQ.
 /// </summary>
 public sealed class NpgsqlImpressaoAssincronaRepository : IImpressaoAssincronaRepository
 {
@@ -127,6 +128,61 @@ public sealed class NpgsqlImpressaoAssincronaRepository : IImpressaoAssincronaRe
             "PROCESSANDO",
             null,
             Reexecutado: false));
+    }, cancellationToken, capturarExcecaoDesconhecida: true);
+
+    public Task<Resultado<StatusImpressaoNotaDto>> ObterStatusImpressaoAsync(
+        Guid notaFiscalId,
+        CancellationToken cancellationToken) => PostgresErrorTranslator.ExecutarComTempoLimiteAsync(async tokenLimite =>
+    {
+        const string sql = """
+            SELECT nf.id,
+                   nf.numero,
+                   nf.status AS nota_status,
+                   nf.fechada_at,
+                   ik.status AS claim_status,
+                   ik.response_body ->> 'errorCode' AS error_code,
+                   ik.response_body ->> 'message' AS error_message
+            FROM notas_fiscais AS nf
+            LEFT JOIN LATERAL (
+                SELECT status, response_body
+                FROM idempotency_keys
+                WHERE scope = $2
+                  AND resource_id = nf.id
+                ORDER BY updated_at DESC
+                LIMIT 1
+            ) AS ik ON true
+            WHERE nf.id = $1;
+            """;
+
+        await using var conexao = await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
+        await using var comando = ImpressaoSqlHelper.CriarComando(sql, conexao);
+        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, notaFiscalId);
+        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaAsyncUseCase.EscopoIdempotencia);
+
+        await using var leitor = await comando.ExecuteReaderAsync(tokenLimite).ConfigureAwait(false);
+        if (!await leitor.ReadAsync(tokenLimite).ConfigureAwait(false))
+        {
+            return Resultado<StatusImpressaoNotaDto>.Falha(ErrosDominio.NotaNaoEncontrada);
+        }
+
+        var id = leitor.GetGuid(leitor.GetOrdinal("id"));
+        var numero = leitor.GetInt64(leitor.GetOrdinal("numero"));
+        var notaStatus = leitor.GetString(leitor.GetOrdinal("nota_status"));
+        var fechadaEm = leitor.IsDBNull(leitor.GetOrdinal("fechada_at"))
+            ? (DateTimeOffset?)null
+            : leitor.GetFieldValue<DateTimeOffset>(leitor.GetOrdinal("fechada_at"));
+        var claimStatus = leitor.IsDBNull(leitor.GetOrdinal("claim_status"))
+            ? null
+            : leitor.GetString(leitor.GetOrdinal("claim_status"));
+        var erroCodigo = leitor.IsDBNull(leitor.GetOrdinal("error_code"))
+            ? null
+            : leitor.GetString(leitor.GetOrdinal("error_code"));
+        var erroMensagem = leitor.IsDBNull(leitor.GetOrdinal("error_message"))
+            ? null
+            : leitor.GetString(leitor.GetOrdinal("error_message"));
+
+        return Resultado<StatusImpressaoNotaDto>.Sucesso(
+            MapearStatusImpressao(id, numero, notaStatus, fechadaEm, claimStatus, erroCodigo, erroMensagem));
     }, cancellationToken, capturarExcecaoDesconhecida: true);
 
     public Task<Resultado<bool>> ConcluirPorEventoAsync(
@@ -256,7 +312,7 @@ public sealed class NpgsqlImpressaoAssincronaRepository : IImpressaoAssincronaRe
             """;
 
         await using var comando = ImpressaoSqlHelper.CriarComando(sql, conexao, transacao);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaAsyncUseCase.EscopoIdempotencia);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, operacaoId);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Text, codigoErro);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Text, motivo);
@@ -266,68 +322,32 @@ public sealed class NpgsqlImpressaoAssincronaRepository : IImpressaoAssincronaRe
         return Resultado<bool>.Sucesso(true);
     }, cancellationToken, capturarExcecaoDesconhecida: true);
 
-    public Task<Resultado> EnfileirarReconciliacaoAsync(
-        Guid notaFiscalId,
-        string chaveIdempotenciaDownstream,
-        string correlationId,
-        string? traceParent,
-        string? traceState,
-        CancellationToken cancellationToken) => PostgresErrorTranslator.ExecutarComTempoLimiteAsync(async tokenLimite =>
+    internal static StatusImpressaoNotaDto MapearStatusImpressao(
+        Guid id,
+        long numero,
+        string notaStatus,
+        DateTimeOffset? fechadaEm,
+        string? claimStatus,
+        string? erroCodigo,
+        string? erroMensagem)
     {
-        await using var conexao = await _bancoDados.AbrirConexaoAsync(tokenLimite).ConfigureAwait(false);
-        await using var transacao = await conexao.BeginTransactionAsync(
-            IsolationLevel.ReadCommitted,
-            tokenLimite).ConfigureAwait(false);
-
-        var linhaNota = await NotaQueries.CarregarNotaParaAtualizacaoAsync(
-            conexao,
-            transacao,
-            notaFiscalId,
-            tokenLimite).ConfigureAwait(false);
-        if (linhaNota.EhFalha)
+        if (string.Equals(notaStatus, "FECHADA", StringComparison.Ordinal))
         {
-            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
-            return Resultado.Falha(linhaNota.Erro);
+            return new StatusImpressaoNotaDto(id, numero, notaStatus, "CONCLUIDA", fechadaEm, null, null);
         }
 
-        if (!string.Equals(linhaNota.Valor!.Status, "ABERTA", StringComparison.Ordinal))
+        if (string.Equals(claimStatus, ImpressaoSqlHelper.StatusProcessando, StringComparison.Ordinal))
         {
-            await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
-            return Resultado.Sucesso();
+            return new StatusImpressaoNotaDto(id, numero, notaStatus, "PROCESSANDO", fechadaEm, null, null);
         }
 
-        var itens = await NotaQueries.CarregarItensAsync(
-            conexao,
-            transacao,
-            notaFiscalId,
-            tokenLimite).ConfigureAwait(false);
-        if (itens.EhFalha)
+        if (string.Equals(claimStatus, ImpressaoSqlHelper.StatusFalha, StringComparison.Ordinal))
         {
-            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
-            return Resultado.Falha(itens.Erro);
+            return new StatusImpressaoNotaDto(id, numero, notaStatus, "FALHA", fechadaEm, erroCodigo, erroMensagem);
         }
 
-        var agregados = ImpressaoMensageriaQueries.AgregarItensEvento(itens.Valor!);
-        if (agregados.EhFalha)
-        {
-            await transacao.RollbackAsync(tokenLimite).ConfigureAwait(false);
-            return Resultado.Falha(agregados.Erro);
-        }
-
-        await ImpressaoMensageriaQueries.EnfileirarBaixaSolicitadaAsync(
-            conexao,
-            transacao,
-            notaFiscalId,
-            chaveIdempotenciaDownstream,
-            agregados.Valor!,
-            correlationId,
-            traceParent,
-            traceState,
-            tokenLimite).ConfigureAwait(false);
-
-        await transacao.CommitAsync(tokenLimite).ConfigureAwait(false);
-        return Resultado.Sucesso();
-    }, cancellationToken, capturarExcecaoDesconhecida: true);
+        return new StatusImpressaoNotaDto(id, numero, notaStatus, "PENDENTE", fechadaEm, null, null);
+    }
 
     private static async Task<Resultado<ImpressaoAssincronaReserva>?> AvaliarIdempotenciaAssincronaAsync(
         NpgsqlTransaction transacao,

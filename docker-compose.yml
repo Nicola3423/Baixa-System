@@ -101,7 +101,6 @@ services:
       Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
       Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
-      ServiceAuth__BillingToken: ${ESTOQUE_SERVICE_TOKEN:-development-service-token-change-me-123456}
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
       Cors__AllowedOrigins__0: ${CORS_ALLOWED_ORIGIN:-http://localhost:4200}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -131,8 +130,6 @@ services:
       Jwt__Secret: ${JWT_SECRET:-change-me-with-at-least-32-characters}
       Jwt__Issuer: ${JWT_ISSUER:-korpo-auth}
       Jwt__Audience: ${JWT_AUDIENCE:-korpo-services}
-      Services__EstoqueUrl: ${ESTOQUE_SERVICE_URL:-http://estoque-service:8080}
-      Services__EstoqueServiceToken: ${ESTOQUE_SERVICE_TOKEN:-development-service-token-change-me-123456}
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-local-gateway-token-for-compose-only-12345678}
       Cors__AllowedOrigins__0: ${CORS_ALLOWED_ORIGIN:-http://localhost:4200}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -144,8 +141,6 @@ services:
       redis:
         condition: service_started
       rabbitmq:
-        condition: service_started
-      estoque-service:
         condition: service_started
 
   frontend:

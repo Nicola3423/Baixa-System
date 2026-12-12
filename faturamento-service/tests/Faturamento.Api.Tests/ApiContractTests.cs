@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Faturamento.Api.Configuration;
 using Faturamento.Application.DTOs;
+using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;
@@ -95,45 +96,6 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
     }
 
     [Fact]
-    public async Task ImpressaoAssincrona_RetornaAcceptedERespeitaIdempotencia()
-    {
-        var notaId = Guid.Parse("10000000-0000-0000-0000-000000000001");
-        using var requisicao = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
-        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        requisicao.Headers.Add("Idempotency-Key", "async-print-123");
-
-        var resposta = await _cliente.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.Accepted, resposta.StatusCode);
-        Assert.Equal($"/api/notas/{notaId:D}", resposta.Headers.Location?.ToString());
-        Assert.Equal("PROCESSANDO", corpo.GetProperty("status").GetString());
-        Assert.False(resposta.Headers.Contains("Idempotency-Replayed"));
-
-        _factory.CasoUsoImpressaoAsync.Resultado = CasoUsoImpressaoAsyncFake.Aceito(reexecutado: true);
-        using var replayReq = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
-        replayReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        replayReq.Headers.Add("Idempotency-Key", "async-print-123");
-
-        var replayResp = await _cliente.SendAsync(replayReq);
-        Assert.Equal(HttpStatusCode.Accepted, replayResp.StatusCode);
-        Assert.Equal("true", replayResp.Headers.GetValues("Idempotency-Replayed").Single());
-
-        using var semChave = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
-        semChave.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        var erroChave = await _cliente.SendAsync(semChave);
-        Assert.Equal(HttpStatusCode.BadRequest, erroChave.StatusCode);
-
-        _factory.CasoUsoImpressaoAsync.Resultado =
-            Resultado<ImprimirNotaAsyncResultado>.Falha(ErrosDominio.ConflitoIdempotencia);
-        using var conflitoReq = new HttpRequestMessage(HttpMethod.Post, $"/api/notas/{notaId:D}/imprimir-async");
-        conflitoReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        conflitoReq.Headers.Add("Idempotency-Key", "async-print-123");
-        var conflitoResp = await _cliente.SendAsync(conflitoReq);
-        Assert.Equal(HttpStatusCode.Conflict, conflitoResp.StatusCode);
-    }
-
-    [Fact]
     public async Task Ready_RetornaServiceUnavailableQuandoBancoEstaIndisponivel()
     {
         _factory.SondaBanco.EstaPronto = false;
@@ -162,7 +124,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
     }
 
     [Fact]
-    public async Task Ready_RetornaOkApenasQuandoAmbasDependenciasEstaoProntas()
+    public async Task Ready_RetornaOkApenasQuandoDependenciasEstaoProntas()
     {
         using var clienteDireto = _factory.CreateClient();
         var resposta = await clienteDireto.GetAsync("/ready");
@@ -171,6 +133,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
         Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("database").GetString());
         Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("redis").GetString());
+        Assert.Equal("ok", corpo.GetProperty("checks").GetProperty("rabbitmq").GetString());
     }
 
     [Fact]
@@ -185,7 +148,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         Assert.Equal("application/problem+json", resposta.Content.Headers.ContentType?.MediaType);
         Assert.Equal("auth.unauthorized", corpo.GetProperty("errorCode").GetString());
         Assert.True(resposta.Headers.Contains("X-Correlation-ID"));
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Fact]
@@ -225,7 +188,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
     }
 
     [Fact]
-    public async Task CriarNota_RetornaContratoCreated()
+    public async Task CriarNota_RetornaContratoCreatedUsandoCatalogoLocalCqrs()
     {
         var produtoId = Guid.NewGuid();
         using var requisicao = new HttpRequestMessage(HttpMethod.Post, "/api/notas")
@@ -255,10 +218,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         Assert.Equal(
             "Produto autoritativo 1",
             corpo.GetProperty("itens")[0].GetProperty("produtoDescricao").GetString());
-        Assert.Equal([produtoId], _factory.EstoqueClient.UltimosIdsResolvidos);
-        Assert.Equal(
-            $"Bearer {requisicao.Headers.Authorization!.Parameter}",
-            _factory.EstoqueClient.UltimaAutorizacao);
+        Assert.Equal([produtoId], _factory.CatalogoProdutos.UltimosIdsResolvidos);
         Assert.StartsWith("/api/notas/", resposta.Headers.Location?.OriginalString);
     }
 
@@ -282,14 +242,14 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
 
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
         Assert.Equal("nota.duplicate_product", corpo.GetProperty("errorCode").GetString());
-        Assert.Equal(0, _factory.EstoqueClient.ChamadasResolver);
+        Assert.Equal(0, _factory.CatalogoProdutos.ChamadasResolver);
     }
 
     [Fact]
-    public async Task CriarNota_NaoPersisteQuandoEstoqueRejeitaProduto()
+    public async Task CriarNota_NaoPersisteQuandoProdutoAusenteNoCatalogoLocal()
     {
-        _factory.EstoqueClient.ResultadoRetorno =
-            Resultado<IReadOnlyList<ProdutoSnapshot>>.Falha(ErrosDominio.ProdutoEstoqueNaoEncontrado);
+        _factory.CatalogoProdutos.ResultadoRetorno =
+            Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]);
         using var requisicao = new HttpRequestMessage(HttpMethod.Post, "/api/notas")
         {
             Content = JsonContent.Create(new
@@ -298,7 +258,6 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
             }),
         };
         requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        requisicao.Headers.Add("X-Correlation-ID", "create-stock-failure:123");
 
         var resposta = await _cliente.SendAsync(requisicao);
         var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
@@ -306,10 +265,6 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         Assert.Equal(HttpStatusCode.NotFound, resposta.StatusCode);
         Assert.Equal("estoque.product_not_found", corpo.GetProperty("errorCode").GetString());
         Assert.Null(_factory.RepositorioNota.UltimosItens);
-        Assert.Equal("create-stock-failure:123", _factory.EstoqueClient.UltimoCorrelationId);
-        Assert.Equal(
-            $"Bearer {requisicao.Headers.Authorization!.Parameter}",
-            _factory.EstoqueClient.UltimaAutorizacao);
     }
 
     [Fact]
@@ -409,7 +364,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
             Assert.Equal("application/problem+json", resposta.Content.Headers.ContentType?.MediaType);
         }
 
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Fact]
@@ -423,7 +378,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
         Assert.Equal("application/problem+json", resposta.Content.Headers.ContentType?.MediaType);
         Assert.Equal("idempotency.key_required", corpo.GetProperty("errorCode").GetString());
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Theory]
@@ -439,7 +394,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
 
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
         Assert.Equal(codigoErroEsperado, corpo.GetProperty("errorCode").GetString());
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Fact]
@@ -453,7 +408,7 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
 
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
         Assert.Equal("idempotency.invalid_key", corpo.GetProperty("errorCode").GetString());
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Fact]
@@ -467,60 +422,89 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
 
         Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
         Assert.Equal("idempotency.invalid_key", corpo.GetProperty("errorCode").GetString());
-        Assert.Equal(0, _factory.CasoUsoImpressao.ContagemChamadas);
-    }
-
-    [Fact]
-    public async Task Impressao_MapeiaFalhaEstoqueParaServiceUnavailableAmigavel()
-    {
-        _factory.CasoUsoImpressao.Resultado =
-            Resultado<ImprimirNotaResultado>.Falha(ErrosDominio.EstoqueIndisponivel);
-        using var requisicao = CriarRequisicaoImpressao(Guid.NewGuid(), adicionarToken: true, adicionarChave: true);
-
-        var resposta = await _cliente.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, resposta.StatusCode);
-        Assert.Equal("application/problem+json", resposta.Content.Headers.ContentType?.MediaType);
-        Assert.Equal("estoque.unavailable", corpo.GetProperty("errorCode").GetString());
-        Assert.Contains("permanece aberta", corpo.GetProperty("detail").GetString());
-        Assert.Equal(TimeSpan.FromSeconds(5), resposta.Headers.RetryAfter?.Delta);
+        Assert.Equal(0, _factory.CasoUsoImpressaoAsync.ContagemChamadas);
     }
 
     [Theory]
     [InlineData("/notas/{0}/imprimir")]
     [InlineData("/api/notas/{0}/imprimir")]
-    public async Task Impressao_PropagaCorrelacaoAutorizacaoEChave(string modeloRota)
+    [InlineData("/notas/{0}/imprimir-async")]
+    [InlineData("/api/notas/{0}/imprimir-async")]
+    public async Task Impressao_RetornaAcceptedEPropagaCorrelacaoEChave(string modeloRota)
     {
-        var notaId = Guid.NewGuid();
+        var notaId = Guid.Parse("10000000-0000-0000-0000-000000000001");
         var rota = string.Format(modeloRota, notaId.ToString("D"));
         using var requisicao = new HttpRequestMessage(HttpMethod.Post, rota);
-        var token = CriarToken();
-        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
         requisicao.Headers.Add("Idempotency-Key", "print-request-123");
         requisicao.Headers.Add("X-Correlation-ID", "billing-test:123");
 
         var resposta = await _cliente.SendAsync(requisicao);
         var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
 
-        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
-        Assert.Equal("FECHADA", corpo.GetProperty("status").GetString());
-        Assert.Equal("billing-test:123", _factory.CasoUsoImpressao.CorrelationId);
-        Assert.Equal("print-request-123", _factory.CasoUsoImpressao.ChaveIdempotencia);
-        Assert.Equal($"Bearer {token}", _factory.CasoUsoImpressao.Autorizacao);
+        Assert.Equal(HttpStatusCode.Accepted, resposta.StatusCode);
+        Assert.Equal($"/api/notas/{notaId:D}/impressao", resposta.Headers.Location?.ToString());
+        Assert.Equal("PROCESSANDO", corpo.GetProperty("status").GetString());
+        Assert.Equal("billing-test:123", _factory.CasoUsoImpressaoAsync.CorrelationId);
+        Assert.Equal("print-request-123", _factory.CasoUsoImpressaoAsync.ChaveIdempotencia);
         Assert.Equal("billing-test:123", resposta.Headers.GetValues("X-Correlation-ID").Single());
     }
 
     [Fact]
     public async Task Impressao_ReplayEhExplicitoNoCabecalhoDeResposta()
     {
-        _factory.CasoUsoImpressao.Resultado = CasoUsoImpressaoFake.Sucesso(reexecutado: true);
+        _factory.CasoUsoImpressaoAsync.Resultado = CasoUsoImpressaoAsyncFake.Aceito(reexecutado: true);
         using var requisicao = CriarRequisicaoImpressao(Guid.NewGuid(), adicionarToken: true, adicionarChave: true);
 
         var resposta = await _cliente.SendAsync(requisicao);
 
-        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, resposta.StatusCode);
         Assert.Equal("true", resposta.Headers.GetValues("Idempotency-Replayed").Single());
+    }
+
+    [Fact]
+    public async Task Impressao_MapeiaConflitoIdempotenciaParaConflict()
+    {
+        _factory.CasoUsoImpressaoAsync.Resultado =
+            Resultado<ImprimirNotaAsyncResultado>.Falha(ErrosDominio.ConflitoIdempotencia);
+        using var requisicao = CriarRequisicaoImpressao(Guid.NewGuid(), adicionarToken: true, adicionarChave: true);
+
+        var resposta = await _cliente.SendAsync(requisicao);
+
+        Assert.Equal(HttpStatusCode.Conflict, resposta.StatusCode);
+    }
+
+    [Fact]
+    public async Task StatusImpressao_RetornaEstadoOuNotFound()
+    {
+        var notaId = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        _factory.CasoUsoImpressaoAsync.ResultadoStatus = Resultado<StatusImpressaoNotaDto>.Sucesso(
+            new StatusImpressaoNotaDto(
+                notaId,
+                42,
+                "ABERTA",
+                "FALHA",
+                null,
+                "produto.insufficient_stock",
+                "Saldo insuficiente"));
+
+        using var requisicao = new HttpRequestMessage(HttpMethod.Get, $"/api/notas/{notaId:D}/impressao");
+        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+
+        var resposta = await _cliente.SendAsync(requisicao);
+        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
+        Assert.Equal("FALHA", corpo.GetProperty("statusImpressao").GetString());
+        Assert.Equal("produto.insufficient_stock", corpo.GetProperty("erroCodigo").GetString());
+        Assert.Equal("Saldo insuficiente", corpo.GetProperty("erroMensagem").GetString());
+
+        _factory.CasoUsoImpressaoAsync.ResultadoStatus =
+            Resultado<StatusImpressaoNotaDto>.Falha(ErrosDominio.NotaNaoEncontrada);
+        using var naoEncontradaReq = new HttpRequestMessage(HttpMethod.Get, $"/api/notas/{notaId:D}/impressao");
+        naoEncontradaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
+        var naoEncontrada = await _cliente.SendAsync(naoEncontradaReq);
+        Assert.Equal(HttpStatusCode.NotFound, naoEncontrada.StatusCode);
     }
 
     [Fact]
@@ -532,9 +516,9 @@ public sealed class ApiContractTests : IClassFixture<FaturamentoApiFactory>
         var resposta = await _cliente.SendAsync(requisicao);
         var retornado = resposta.Headers.GetValues("X-Correlation-ID").Single();
 
-        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, resposta.StatusCode);
         Assert.NotEqual("unsafe value", retornado);
-        Assert.Equal(retornado, _factory.CasoUsoImpressao.CorrelationId);
+        Assert.Equal(retornado, _factory.CasoUsoImpressaoAsync.CorrelationId);
         Assert.Matches("^[A-Fa-f0-9]{32}$", retornado);
     }
 

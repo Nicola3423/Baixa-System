@@ -2,8 +2,6 @@ using Faturamento.Application.DTOs;
 using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
-using Faturamento.Domain.Entities;
-using Faturamento.Domain.Enums;
 
 namespace Faturamento.Application.Tests;
 
@@ -44,30 +42,18 @@ public sealed class ImprimirNotaAsyncUseCaseTests
     }
 
     [Fact]
-    public async Task ImprimirNotaSincrono_FalhaAmbiguaEnfileiraReconciliacaoQuandoRepositorioAssincronoPresente()
+    public async Task ObterStatusAsync_ValidaIdERetornaEstadoConsolidado()
     {
+        var repositorio = new RepositorioAssincronoFake();
+        var useCase = new ImprimirNotaAsyncUseCase(repositorio);
         var notaId = Guid.NewGuid();
-        var agora = new DateTimeOffset(2026, 8, 16, 12, 0, 0, TimeSpan.Zero);
-        var item = ItemNota.Restaurar(Guid.NewGuid(), notaId, Guid.NewGuid(), "SKU-1", "Produto", 2, agora).Valor!;
-        var nota = NotaFiscal.Restaurar(notaId, 10, StatusNF.Aberta, [item], agora, agora, null).Valor!;
 
-        var repoSync = new RepositorioSyncFake(nota);
-        var repoAsync = new RepositorioAssincronoFake();
-        var client = new EstoqueClientFalhaAmbiguaFake();
-        var useCase = new ImprimirNotaUseCase(repoSync, client, repoAsync);
+        var invalido = await useCase.ObterStatusAsync(Guid.Empty, CancellationToken.None);
+        Assert.Equal(ErrosDominio.IdNotaInvalido, invalido.Erro);
 
-        var resultado = await useCase.ExecutarAsync(
-            notaId,
-            "sync-key-reconcile",
-            "corr-reconcile",
-            "Bearer token",
-            CancellationToken.None);
-
-        Assert.True(resultado.EhFalha);
-        Assert.Equal(ErrosDominio.TempoLimiteEstoque.Codigo, resultado.Erro.Codigo);
-        Assert.Equal(1, repoSync.LiberacoesParaRetentativa);
-        Assert.Equal(1, repoAsync.ChamadasReconciliacao);
-        Assert.Equal($"nf-impressao:{notaId:D}", repoAsync.UltimaChaveDownstream);
+        var status = await useCase.ObterStatusAsync(notaId, CancellationToken.None);
+        Assert.True(status.EhSucesso);
+        Assert.Equal("PROCESSANDO", status.Valor!.StatusImpressao);
     }
 
     private sealed class RepositorioAssincronoFake : IImpressaoAssincronaRepository
@@ -76,7 +62,6 @@ public sealed class ImprimirNotaAsyncUseCaseTests
         public string? UltimaChaveIdempotencia { get; private set; }
         public string? UltimaChaveDownstream { get; private set; }
         public string? UltimoHash { get; private set; }
-        public int ChamadasReconciliacao { get; private set; }
 
         public Task<Resultado<ImpressaoAssincronaReserva>> SolicitarImpressaoAssincronaAsync(
             Guid notaFiscalId,
@@ -96,6 +81,12 @@ public sealed class ImprimirNotaAsyncUseCaseTests
                 new ImpressaoAssincronaReserva(notaFiscalId, 42, "PROCESSANDO", null, Reexecutado: false)));
         }
 
+        public Task<Resultado<StatusImpressaoNotaDto>> ObterStatusImpressaoAsync(
+            Guid notaFiscalId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(Resultado<StatusImpressaoNotaDto>.Sucesso(
+                new StatusImpressaoNotaDto(notaFiscalId, 42, "ABERTA", "PROCESSANDO", null, null, null)));
+
         public Task<Resultado<bool>> ConcluirPorEventoAsync(
             Guid mensagemId,
             Guid operacaoId,
@@ -113,76 +104,5 @@ public sealed class ImprimirNotaAsyncUseCaseTests
             string correlationId,
             CancellationToken cancellationToken) =>
             Task.FromResult(Resultado<bool>.Sucesso(true));
-
-        public Task<Resultado> EnfileirarReconciliacaoAsync(
-            Guid notaFiscalId,
-            string chaveIdempotenciaDownstream,
-            string correlationId,
-            string? traceParent,
-            string? traceState,
-            CancellationToken cancellationToken)
-        {
-            ChamadasReconciliacao++;
-            UltimaChaveDownstream = chaveIdempotenciaDownstream;
-            return Task.FromResult(Resultado.Sucesso());
-        }
-    }
-
-    private sealed class RepositorioSyncFake(NotaFiscal nota) : IImpressaoRepository
-    {
-        public int LiberacoesParaRetentativa { get; private set; }
-
-        public Task<Resultado<ImpressaoReserva>> TentarReservarAsync(
-            Guid notaFiscalId,
-            string escopo,
-            string chaveIdempotencia,
-            string hashRequisicao,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado<ImpressaoReserva>.Sucesso(new ImpressaoReserva(nota, Reexecutado: false)));
-
-        public Task<Resultado<NotaFiscal>> ConcluirAsync(
-            Guid notaFiscalId,
-            string escopo,
-            string chaveIdempotencia,
-            string hashRequisicao,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado<NotaFiscal>.Sucesso(nota));
-
-        public Task<Resultado> RegistrarFalhaAsync(
-            Guid notaFiscalId,
-            string escopo,
-            string chaveIdempotencia,
-            string hashRequisicao,
-            Erro motivo,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado.Sucesso());
-
-        public Task<Resultado> LiberarReservaParaRetentativaAsync(
-            Guid notaFiscalId,
-            string escopo,
-            string chaveIdempotencia,
-            string hashRequisicao,
-            CancellationToken cancellationToken)
-        {
-            LiberacoesParaRetentativa++;
-            return Task.FromResult(Resultado.Sucesso());
-        }
-    }
-
-    private sealed class EstoqueClientFalhaAmbiguaFake : IEstoqueClient
-    {
-        public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
-            IReadOnlyCollection<Guid> produtoIds,
-            string correlationId,
-            string? autorizacao,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]));
-
-        public Task<Resultado> BaixarAsync(
-            BaixaEstoqueRequest requisicao,
-            string correlationId,
-            string? autorizacao,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado.Falha(ErrosDominio.TempoLimiteEstoque));
     }
 }

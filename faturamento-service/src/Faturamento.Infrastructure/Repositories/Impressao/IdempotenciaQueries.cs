@@ -1,6 +1,5 @@
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
-using Faturamento.Domain.Entities;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -114,46 +113,6 @@ internal static class IdempotenciaQueries
             : Resultado.Falha(ErrosDominio.ConflitoIdempotencia);
     }
 
-    public static async Task<bool> ConcluirReservaAsync(
-        NpgsqlConnection conexao,
-        NpgsqlTransaction transacao,
-        NotaFiscal nota,
-        string escopo,
-        string chaveIdempotencia,
-        string hashRequisicao,
-        CancellationToken cancellationToken)
-    {
-        const string sql = """
-            UPDATE idempotency_keys
-            SET status = 'COMPLETED',
-                response_status = 200,
-                response_headers = jsonb_build_object(
-                    'Content-Type', 'application/json'),
-                response_body = jsonb_build_object(
-                    'id', $5::uuid,
-                    'numero', $6::bigint,
-                    'status', 'FECHADA',
-                    'fechadaAt', $7::timestamptz),
-                locked_until = NULL,
-                updated_at = clock_timestamp()
-            WHERE scope = $1
-              AND idempotency_key = $2
-              AND request_hash = $3
-              AND resource_id = $4
-              AND status = 'PROCESSING';
-            """;
-
-        await using var comando = ImpressaoSqlHelper.CriarComando(sql, conexao, transacao);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, escopo);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, chaveIdempotencia);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, hashRequisicao);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Bigint, nota.Numero);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.TimestampTz, nota.FechadaEm!.Value);
-        return await comando.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
-    }
-
     public static async Task ConcluirReservasDaNotaAsync(
         NpgsqlConnection conexao,
         NpgsqlTransaction transacao,
@@ -179,7 +138,7 @@ internal static class IdempotenciaQueries
             """;
 
         await using var comando = ImpressaoSqlHelper.CriarComando(sql, conexao, transacao);
-        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaAsyncUseCase.EscopoIdempotencia);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Uuid, nota.Id);
         ImpressaoSqlHelper.AdicionarParametro(comando, NpgsqlDbType.Bigint, nota.Numero);

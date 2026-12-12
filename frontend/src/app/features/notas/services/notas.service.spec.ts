@@ -1,8 +1,8 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { TestBed } from '@angular/core/testing';
+import { TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { environment } from '../../../../environments/environment';
-import { NotaFiscal, NotaPage } from '../models/nota';
+import { ImprimirNotaResponse, NotaFiscal, NotaPage, StatusImpressaoNota } from '../models/nota';
 import { NotasService } from './notas.service';
 
 const note: NotaFiscal = {
@@ -79,14 +79,55 @@ describe('NotasService', () => {
     expect(deleted).toBeTrue();
   });
 
-  it('reutiliza a chave de idempotência no contrato de impressão', () => {
-    const response = { id: note.id, numero: note.numero, status: 'FECHADA' as const, fechadaAt: '2026-08-16T11:00:00Z' };
+  it('reutiliza a chave de idempotência no contrato assíncrono de impressão', () => {
+    const response: ImprimirNotaResponse = {
+      notaId: note.id,
+      operacaoId: note.id,
+      numero: note.numero,
+      status: 'PROCESSANDO',
+      fechadaAt: null,
+      correlationId: 'corr-1',
+    };
     service.print(note.id, 'idem-123').subscribe((value) => expect(value).toEqual(response));
 
     const request = http.expectOne(`${baseUrl}/${note.id}/imprimir`);
     expect(request.request.method).toBe('POST');
     expect(request.request.headers.get('Idempotency-Key')).toBe('idem-123');
     expect(request.request.body).toBeNull();
-    request.flush(response);
+    request.flush(response, { status: 202, statusText: 'Accepted' });
   });
+
+  it('consulta e faz polling do status de impressão até concluir', fakeAsync(() => {
+    let finalStatus: StatusImpressaoNota | undefined;
+    service.waitForPrintCompletion(note.id, 100, 3).subscribe((status) => finalStatus = status);
+
+    tick(0);
+    const first = http.expectOne(`${baseUrl}/${note.id}/impressao`);
+    expect(first.request.method).toBe('GET');
+    first.flush({
+      notaId: note.id,
+      numero: note.numero,
+      statusNota: 'ABERTA',
+      statusImpressao: 'PROCESSANDO',
+      fechadaAt: null,
+      erroCodigo: null,
+      erroMensagem: null,
+    } satisfies StatusImpressaoNota);
+
+    tick(100);
+    const second = http.expectOne(`${baseUrl}/${note.id}/impressao`);
+    second.flush({
+      notaId: note.id,
+      numero: note.numero,
+      statusNota: 'FECHADA',
+      statusImpressao: 'CONCLUIDA',
+      fechadaAt: '2026-08-16T11:00:00Z',
+      erroCodigo: null,
+      erroMensagem: null,
+    } satisfies StatusImpressaoNota);
+
+    tick(100);
+    expect(finalStatus?.statusImpressao).toBe('CONCLUIDA');
+    expect(finalStatus?.statusNota).toBe('FECHADA');
+  }));
 });

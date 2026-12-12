@@ -1,16 +1,4 @@
-using Faturamento.Domain.Enums;
-
 namespace Faturamento.Application.DTOs;
-
-/// <summary>
-/// Resultado da operação de impressão e fechamento de nota fiscal.
-/// </summary>
-public sealed record ImprimirNotaResultado(
-    Guid Id,
-    long Numero,
-    StatusNF Status,
-    DateTimeOffset? FechadaEm,
-    bool Reexecutado);
 
 /// <summary>
 /// Resultado da solicitação assíncrona de impressão via RabbitMQ e Transactional Outbox.
@@ -23,3 +11,15 @@ public sealed record ImprimirNotaAsyncResultado(
     DateTimeOffset? FechadaEm,
     string CorrelationId,
     bool Reexecutado);
+
+/// <summary>
+/// Estado consolidado do processamento assíncrono de impressão de uma nota fiscal.
+/// </summary>
+public sealed record StatusImpressaoNotaDto(
+    Guid NotaId,
+    long Numero,
+    string StatusNota,
+    string StatusImpressao,
+    DateTimeOffset? FechadaEm,
+    string? ErroCodigo,
+    string? ErroMensagem);

@@ -4,6 +4,6 @@ export const environment: {
   devJwt: { secret: string; issuer: string; audience: string } | null;
 } = {
   production: true,
-  apiGatewayUrl: 'https://korp-api-gateway-staging.fly.dev',
+  apiGatewayUrl: 'https://ca-korpo-gateway-staging.brazilsouth.azurecontainerapps.io',
   devJwt: null,
 };

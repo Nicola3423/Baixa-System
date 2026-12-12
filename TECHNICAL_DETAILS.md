@@ -4,51 +4,43 @@ Este documento descreve o código que existe no monorepo e explicita as divergê
 
 ## Visão geral da solução
 
-O frontend Angular 20.3 é uma SPA standalone com lazy loading por rota. Estoque e faturamento são serviços ASP.NET Core 8 independentes, cada um dividido em Domain, Application, Infrastructure e API e proprietário de seu banco PostgreSQL. Toda chamada do browser passa pelo API Gateway. Redis é uma soft dependency operacional; a indisponibilidade dele não bloqueia o negócio nem torna a API unready se o PostgreSQL estiver disponível. Na arquitetura híbrida, o RabbitMQ complementa o HTTP síncrono com filas duráveis respaldadas por Transactional Outbox/Inbox no PostgreSQL, mantendo degradação segura quando o broker está temporariamente fora do ar.
+O frontend Angular 20.3 é uma SPA standalone com lazy loading por rota. Estoque e faturamento são serviços ASP.NET Core 8 independentes, cada um dividido em Domain, Application, Infrastructure e API e proprietário de seu banco PostgreSQL 16. Toda chamada do browser passa pelo API Gateway. Redis é uma soft dependency operacional; a indisponibilidade dele não bloqueia o negócio nem torna a API unready se o PostgreSQL estiver disponível. **A comunicação entre `faturamento-service` e `estoque-service` ocorre exclusivamente via RabbitMQ** (sem endpoints HTTP S2S nem `HttpClient` entre os serviços), combinando projeção local CQRS (`produtos_catalogo`) e Saga assíncrona com Transactional Outbox/Inbox no PostgreSQL.
 
-O fluxo crítico síncrono de impressão (preservado) é:
-
-```text
-POST gateway /api/notas/{id}/imprimir
-        │ JWT + Idempotency-Key + X-Correlation-ID
-        ▼
-auth_request no faturamento
-        ▼
-TX curta: remove chave expirada, reclama lease e valida NF ABERTA/itens
-        │ commit antes de qualquer I/O remoto
-        ▼
-Circuit breaker → retry 200/400/800 ms → timeout 3 s por tentativa
-        │ JWT + X-Service-Token + correlation ID + chave downstream estável
-        ▼
-POST estoque /api/internal/estoque/baixas
-        ▼
-TX estoque: idempotência + FOR UPDATE ordenado + baixa atômica
-        ▼
-TX curta faturamento: ABERTA → FECHADA + resposta idempotente (+ evento Outbox)
-```
-
-O fluxo assíncrono via RabbitMQ complementa o desenho acima sem quebrar contratos síncronos:
+Os dois fluxos entre microsserviços sobre RabbitMQ são:
 
 ```text
-POST gateway /api/notas/{id}/imprimir-async
-        │ JWT + Idempotency-Key + X-Correlation-ID + traceparent
-        ▼
-TX curta faturamento: reserva claim PROCESSING + valida NF ABERTA/itens
-        │ + grava `faturamento.baixa.solicitada` em `outbox_messages`
-        ▼ responde imediatamente 202 Accepted
-OutboxPublisherWorker (FOR UPDATE SKIP LOCKED + Publisher Confirms)
-        │ exchange `korpo.events` → fila `estoque.baixa.solicitada`
-        ▼
-BaixaEstoqueSolicitadaConsumer (prefetch 10, timeout 10s, ACK manual)
-        │ TX estoque: Inbox (`message_id`) + baixa atômica (`nf-impressao:{notaId}`)
-        │ + grava `estoque.baixa.confirmada` ou `estoque.baixa.rejeitada` em `outbox_messages`
-        ▼
-OutboxPublisherWorker (estoque) → exchange `korpo.events` → fila `faturamento.baixa.resultado`
-        ▼
-ResultadoBaixaConsumer (ACK manual + Inbox)
-        │ TX curta faturamento:
-        │   confirmada → ABERTA → FECHADA + claim COMPLETED + Outbox `faturamento.nota.fechada`
-        │   rejeitada  → mantém ABERTA + claim FAILED (com errorCode/motivo)
+1) Replicação de catálogo (CQRS Read Model — estoque → faturamento):
+   POST/PUT/DELETE gateway /api/produtos
+           │ JWT
+           ▼
+   TX curta estoque: persiste produto + grava `estoque.produto.{criado|atualizado|removido}` em `outbox_messages`
+           ▼
+   OutboxPublisherWorker (FOR UPDATE SKIP LOCKED + Publisher Confirms) → `korpo.events` → `faturamento.produtos.catalogo`
+           ▼
+   ProdutoCatalogoRabbitMqConsumerWorker (prefetch 10, timeout 10s, ACK manual)
+           │ TX curta faturamento: Inbox (`message_id`) + upsert com guarda de versão em `produtos_catalogo`
+           ▼
+   POST/PUT /api/notas resolve produtos 100% localmente em `produtos_catalogo` (zero HTTP para o estoque)
+
+2) Impressão e baixa de estoque (Saga 100% assíncrona — faturamento ↔ estoque):
+   POST gateway /api/notas/{id}/imprimir (ou /imprimir-async)
+           │ JWT + Idempotency-Key + X-Correlation-ID + traceparent
+           ▼
+   TX curta faturamento: reserva claim PROCESSING + valida NF ABERTA/itens
+           │ + grava `faturamento.baixa.solicitada` em `outbox_messages`
+           ▼ responde imediatamente 202 Accepted (Location: /api/notas/{id}/impressao)
+   OutboxPublisherWorker → exchange `korpo.events` → fila `estoque.baixa.solicitada`
+           ▼
+   EstoqueRabbitMqConsumerWorker (prefetch 10, timeout 10s, ACK manual)
+           │ TX estoque: Inbox (`message_id`) + baixa atômica (`nf-impressao:{notaId}`)
+           │ + grava `estoque.baixa.confirmada` ou `estoque.baixa.rejeitada` em `outbox_messages`
+           ▼
+   OutboxPublisherWorker (estoque) → exchange `korpo.events` → fila `faturamento.baixa.resultado`
+           ▼
+   FaturamentoRabbitMqConsumerWorker (ACK manual + Inbox)
+           │ TX curta faturamento:
+           │   confirmada → ABERTA → FECHADA + claim COMPLETED + Outbox `faturamento.nota.fechada`
+           │   rejeitada  → mantém ABERTA + claim FAILED (errorCode/motivo expostos em GET /api/notas/{id}/impressao)
 ```
 
 ## Decisões de stack e organização
@@ -134,10 +126,10 @@ Essa escolha reduz boilerplate e mantém cancelamento/backpressure explícitos. 
 |---|---|---|
 | development | `environment.ts` | `http://localhost:8080` |
 | docker | `environment.docker.ts` | `http://localhost:8080` |
-| staging | `environment.staging.ts` | `https://korp-api-gateway-staging.fly.dev` |
-| production | `environment.production.ts` | `https://korp-api-gateway.fly.dev` |
+| staging | `environment.staging.ts` | `https://ca-korpo-gateway-staging.brazilsouth.azurecontainerapps.io` (substituído por `API_GATEWAY_URL` no build) |
+| production | `environment.production.ts` | `https://ca-korpo-gateway-prod.brazilsouth.azurecontainerapps.io` (substituído por `API_GATEWAY_URL` no build) |
 
-Um `docker build` direto usa `ANGULAR_CONFIGURATION=production` por padrão. O Compose sobrescreve o build arg para `docker`, pois o JavaScript roda no browser do host e deve alcançar `localhost:8080`. No Vercel, `tools/vercel-build.mjs` prioriza `ANGULAR_CONFIGURATION=staging|production` explícito; sem override, usa `production` apenas para `VERCEL_ENV=production` e `staging` nos demais ambientes, rejeitando valor desconhecido. Os três builds foram exercitados; os hosts cloud continuam sendo configuração, não prova de deploy ativo.
+Um `docker build` direto usa `ANGULAR_CONFIGURATION=production` por padrão. O Compose sobrescreve o build arg para `docker`, pois o JavaScript roda no browser do host e deve alcançar `localhost:8080`. No Azure Static Web Apps, `frontend/tools/azure-build.mjs` valida `ANGULAR_CONFIGURATION=staging|production` e `API_GATEWAY_URL` HTTPS (injetado dinamicamente pelo CD a partir do FQDN real do Container App do gateway), reescreve o `connect-src` do `staticwebapp.config.json` exclusivamente para a origem daquele ambiente e restaura o arquivo de ambiente ao final. Os builds locais foram exercitados; os hosts cloud dependem do provisionamento na sua assinatura Azure.
 
 ### Ciclos de vida Angular
 
@@ -323,16 +315,16 @@ O corpo usa `type`, `title`, `status`, `detail`, `instance`, `errorCode` e `corr
 - O gateway aplica 100 requisições/minuto por IP, burst 20 e no máximo 50 conexões concorrentes por chave.
 - CORS usa uma origem configurada, nunca `*`; preflight é tratado sem auth.
 - O gateway normaliza `X-Correlation-ID`, remove headers CORS conflitantes dos upstreams e devolve 401/403/429 em RFC 7807.
-- Frontend nginx/Vercel e gateway enviam CSP, `X-Content-Type-Options`, `X-Frame-Options`, Referrer/Permissions Policy; Vercel também configura HSTS.
-- Fly/Vercel terminam TLS publicamente. No Fly, tráfego serviço-a-serviço usa a rede privada `.internal`.
+- Frontend (nginx local / Azure Static Web Apps `staticwebapp.config.json`) e gateway enviam CSP, `X-Content-Type-Options`, `X-Frame-Options`, Referrer/Permissions Policy; o Azure Static Web Apps também envia HSTS e o script `tools/azure-build.mjs` restringe `connect-src` ao gateway exato do ambiente.
+- Azure Static Web Apps e o ingress externo do Container App `api-gateway` terminam TLS 1.2+ publicamente. Todo tráfego `gateway → APIs`, `APIs → RabbitMQ (:5672)` e `APIs → PostgreSQL (:5432)` permanece na VNet privada da Azure.
 
-O `GATEWAY_SERVICE_TOKEN` tem ao menos 32 bytes, é comparado em tempo constante e, em Production, rejeita placeholders contendo `change-me`, `development` ou `dev-only`. O mesmo segredo é provisionado no gateway e nas duas APIs; o cliente não o recebe. `/metrics` exige essa policy sem exigir JWT, permitindo scrape pelo Prometheus, que lê o token de um config-file do Compose. `/health`, `/ready` e `/api/internal/auth/validate` não exigem o token gateway; nos subrequests de autenticação o nginx limpa explicitamente o header.
+O `GATEWAY_SERVICE_TOKEN` tem ao menos 32 bytes, é comparado em tempo constante e, em Production, rejeita placeholders contendo `change-me`, `development` ou `dev-only`. O mesmo segredo é provisionado no Azure Key Vault e injetado via Managed Identity no gateway e nas duas APIs; o cliente não o recebe. `/metrics` exige essa policy sem exigir JWT, permitindo scrape pelo Prometheus, que lê o token de um config-file do Compose. `/health`, `/ready` e `/api/internal/auth/validate` não exigem o token gateway; nos subrequests de autenticação o nginx limpa explicitamente o header.
 
-Os endpoints internos de baixa e resolução de produtos exigem outra credencial: JWT autenticado e `X-Service-Token` com ao menos 32 bytes, também comparado em tempo constante. Esse token faturamento→estoque é injetado por environment/secret e nunca é logado. O gateway não roteia essas operações internas para clientes.
+Não há autenticação HTTP serviço-a-serviço (`X-Service-Token`) porque **não existem chamadas HTTP entre `faturamento-service` e `estoque-service`**: toda comunicação inter-serviços trafega exclusivamente via RabbitMQ interno autenticado por credenciais armazenadas no Azure Key Vault.
 
 ### Validação e secrets
 
-Reactive Forms antecipam erro de UX; Data Annotations validam binding; entidades/value objects repetem invariantes na fronteira do domínio; constraints do PostgreSQL são a última linha de defesa. Connection strings, JWT, CORS, Redis, token gateway→APIs e token faturamento→estoque vêm de environment variables. O startup falha rapidamente se uma configuração de segurança obrigatória for fraca ou ausente.
+Reactive Forms antecipam erro de UX; Data Annotations validam binding; entidades/value objects repetem invariantes na fronteira do domínio; constraints do PostgreSQL são a última linha de defesa. Connection strings, JWT, CORS, Redis, RabbitMQ e `GATEWAY_SERVICE_TOKEN` vêm de environment variables (referências do Azure Key Vault na nuvem). O startup falha rapidamente se uma configuração de segurança obrigatória for fraca ou ausente.
 
 O produto não emite JWT nem implementa refresh/revogação: assume IdP externo. Para onboarding local e smoke automatizado, `tools/generate-dev-jwt.mjs` cria um HS256 de duas horas e se recusa a rodar com `NODE_ENV=production`; o override fornece as configurações apenas ao target `dev`, o CD as injeta apenas no runner e o runtime nginx publicado nem inclui Node. O token informado pelo usuário fica em `sessionStorage`, uma opção simples para o desafio, ainda sujeita a XSS; CSP reduz, mas não elimina, esse risco.
 
@@ -567,38 +559,35 @@ Na validação local final, o frontend passou lint, audit completo/produção se
 
 `security-weekly.yml` repete varredura de repositório/imagens toda segunda-feira. Dependabot atualiza npm, NuGet, Docker e Actions; `CODEOWNERS` define os responsáveis iniciais. Branch protection/review obrigatório precisa ser ativado no GitHub e não é garantido apenas pelo arquivo.
 
-### CD
+### CD (Microsoft Azure OIDC — recursos criados pelo Portal da Azure)
 
-`cd-prod.yml` é acionado por `workflow_dispatch`: exige um SHA, confirmação literal `DEPLOY`, verifica que o commit pertence a `main` e que existe uma execução bem-sucedida de `ci.yml` para o mesmo SHA. Só então mantém a ordem:
+Não há código IaC (Bicep/Terraform) no repositório: toda a infraestrutura é cadastrada diretamente pelo Portal da Azure (`portal.azure.com`). Os workflows de CD apenas constroem e atualizam as aplicações sobre os recursos já criados no Portal.
+
+`cd-prod.yml` é acionado por `workflow_dispatch`: exige um SHA de `main` já validado pelo `ci.yml` e confirmação literal `DEPLOY`. A autenticação na Azure usa **GitHub Actions OIDC** (`azure/login@v2` com `id-token: write`, sem segredo estático de Service Principal), mantendo a ordem:
 
 ```text
-estoque → /ready → faturamento → /ready → gateway → /health → Vercel → smoke
+ACR build (estoque, faturamento, gateway)
+  → Container Apps Migration Jobs (update + start: estoque, faturamento)
+  → Container Apps update (estoque, faturamento, api-gateway)
+  → Angular build:azure → Azure Static Web Apps → smoke
 ```
 
-`cd-staging.yml` é acionado manualmente via `workflow_dispatch` e mantém a ordem equivalente, usando os três `fly.staging.toml` e um projeto Vercel estável compilado com `ANGULAR_CONFIGURATION=staging`. Seu grupo de concorrência cancela deploy antigo; o de produção não cancela uma entrega iniciada. Protection rules dos environments podem exigir aprovação adicional além do disparo manual.
+`cd-staging.yml` é acionado manualmente via `workflow_dispatch` e executa o mesmo pipeline sobre o environment `staging` (`ANGULAR_CONFIGURATION=staging`) com Resource Group e recursos isolados. Os segredos de runtime (PostgreSQL, Redis, RabbitMQ, JWT e `GATEWAY_SERVICE_TOKEN`) ficam exclusivamente no **Azure Key Vault** configurado no Portal e são lidos pelos Container Apps via **User-Assigned Managed Identity** (`Key Vault Secrets User` e `AcrPull`) — sem precisar replicar senhas de banco ou RabbitMQ nos secrets do GitHub.
 
-Os workflows fixam `superfly/flyctl-actions/setup-flyctl@1.6` e `flyctl 0.4.76`, evitando mudança silenciosa da ferramenta entre execuções. Antes de cada backend, validam e fazem stage das strings pooled/diretas, Redis, segredo JWT e dois tokens S2S: `*_DATABASE_URL` de runtime mapeiam para `ConnectionStrings__Postgres`; as URLs de migration mantêm `*_MIGRATION_DATABASE_URL`; Redis vira `Redis__ConnectionString`; o token faturamento→estoque vira `ServiceAuth__BillingToken` ou `Services__EstoqueServiceToken`; e o segredo gateway→APIs mantém o nome `GATEWAY_SERVICE_TOKEN` nos três apps. Produção usa secrets sem prefixo, variables com nomes das apps e overrides opcionais de health. Staging usa `STAGING_GATEWAY_SERVICE_TOKEN` e o restante do conjunto separado `STAGING_*`, além de `VERCEL_STAGING_PROJECT_ID`, evitando compartilhar banco/token com produção.
+Depois dos Migration Jobs e do build `build:azure` (que injeta dinamicamente `API_GATEWAY_URL` obtido do Container App do gateway no bundle e na CSP de `staticwebapp.config.json`), o smoke test gera um JWT efêmero, consulta `/health`, `/api/produtos?limit=1` e `/api/notas?limit=1` via gateway HTTPS, valida `X-Correlation-ID` e preflight CORS para a origem exata do Azure Static Web App e, em produção, exige o gateway de produção na diretiva `Content-Security-Policy`.
 
-Depois de health/readiness, o job do gateway instala Node 20.19, cria no runner um JWT efêmero de smoke e consulta as duas listagens autenticadas. O teste também compara o `X-Correlation-ID` enviado/recebido e executa `OPTIONS` com a origem exata de cada SPA, falhando se o header CORS divergir. Somente então o respectivo projeto Vercel é publicado e recebe um smoke HTTP final. Em produção, são testados a URL retornada pela action e o host canônico; o header CSP deste último precisa incluir `https://korp-api-gateway.fly.dev`.
+## Pontos únicos de falha (SPOF) e arquitetura Azure
 
-O disparo manual e a palavra de confirmação estão versionados no workflow; reviewers obrigatórios do environment continuam sendo uma configuração externa recomendada. A existência dos workflows/configurações não prova execução; nenhum deploy/URL ativa é inferido desses arquivos.
-
-A estratégia compatível é GitHub Flow: branch curta → pull request → CI/review → merge em `main` → CD. A proteção de `main`, número de approvals e exigência de CODEOWNERS são controles do GitHub e precisam ser ativados fora do YAML.
-
-## Pontos únicos de falha (SPOF)
-
-| Componente | Estado desta configuração econômica | Mitigação implementada | Hardening para produção |
+| Componente | Staging (econômico) | Produção | Mitigação implementada |
 |---|---|---|---|
-| PostgreSQL | um endpoint lógico por serviço | bancos separados, pool 5, timeout/readiness | HA/read replica conforme plano Neon, backup/PITR e teste de restore |
-| API Gateway | uma máquina Fly, com mínimo 0 | stateless, healthcheck e wake-up pelo Fly Proxy público | 2+ máquinas/regiões e rate limit distribuído |
-| estoque-service | uma máquina sempre iniciada (`min=1`) | breaker no faturamento, idempotência e readiness | 2+ réplicas e capacidade por zona/região |
-| faturamento-service | uma máquina sempre iniciada (`min=1`) | stateless, idempotência persistida e readiness | 2+ réplicas e teste de concorrência multi-instância |
-| Redis | instância externa | soft dependency, startup lazy e readiness degraded | serviço HA se passar a guardar cache relevante |
-| RabbitMQ | nó único local / instância gerenciada | Transactional Outbox no PostgreSQL, Publisher Confirms, ACK manual, DLQ e readiness degraded | cluster multi-nó com quorum queues, TLS (`amqps://`) e alertas de profundidade de fila/DLQ |
-| DNS/service discovery | Fly `.internal` | resolver dinâmico do gateway com TTL 10 s; retry do cliente interno para transitórios | monitoramento DNS/multi-região e alerta por erro de resolução |
-| CI/CD credentials | secrets GitHub/Fly/Vercel | nenhum segredo no repositório | rotação, OIDC onde suportado e menor privilégio |
+| PostgreSQL Flexible Server 16 | `Standard_B1ms`, VNet privada | `Standard_D2ds_v4`, HA Zone Redundant, backup 14 d | bancos isolados (`estoque_db`/`faturamento_db`), pool 5, SSL Require e Private DNS Zone |
+| API Gateway (`ca-korpo-gateway`) | `min 0 / max 2` | `min 2 / max 6`, Zone Redundant | stateless, healthcheck, `X-Gateway-Token`, TLS 1.2+ no ingress Azure e DNS dinâmico (`168.63.129.16`) |
+| `ca-korpo-estoque` / `ca-korpo-faturamento` | `min 1 / max 3` | `min 2 / max 10`, Zone Redundant | 100% desacoplados por RabbitMQ (CQRS `produtos_catalogo` + Saga Outbox/Inbox) + autoscaling KEDA por fila |
+| RabbitMQ 4 (`ca-korpo-rabbitmq`) | 1 réplica interna + Azure Files LRS | 1 réplica interna + Azure Files ZRS (ou broker gerenciado `amqps://` no Key Vault) | TCP interno sem exposição pública, Transactional Outbox, Publisher Confirms, ACK manual, retry `1s`/`5s`/`30s`, DLQ e readiness `degraded` |
+| Azure Cache for Redis | `Basic C0` (TLS `:6380`) | `Standard C1` (SLA 99.9%) | soft dependency, startup lazy e readiness `degraded` |
+| Credenciais CI/CD e runtime | OIDC + Azure Key Vault (RBAC) | OIDC + Azure Key Vault (soft-delete 90 d + purge protection) | zero senhas estáticas no repositório; Managed Identity com menor privilégio |
 
-Esta configuração minimalista privilegia baixo custo, não elimina todos os SPOFs. A premissa do enunciado sobre Fly.io gratuito está desatualizada: para novas organizações, a documentação atual oferece somente [trial limitado](https://fly.io/docs/about/free-trial/) e cobrança conforme [pricing](https://fly.io/docs/about/pricing/); allowances gratuitas são legadas. Estoque/faturamento precisam de `min_machines_running=1`, pois `.internal` só alcança máquinas iniciadas, logo há custo contínuo. O gateway público mantém mínimo 0 e pode ser acordado pelo Fly Proxy. Flycast permitiria autostop em apps privados, mas exige configuração de IP/roteamento e revisão de `force_https`. Não se afirma primary/read replica ou PgBouncer auto-hospedado. Para aplicação, usa-se o endpoint pooler do Neon; migrations usam o endpoint direto.
+Nenhum ambiente Azure foi provisionado a partir deste workspace; todos os recursos são criados pelo Portal da Azure seguindo o roteiro do `README.md`.
 
 ## Matriz de trade-offs de System Design
 
@@ -628,23 +617,21 @@ Esta configuração minimalista privilegia baixo custo, não elimina todos os SP
 | Angular Material | acessibilidade e velocidade | bundle/visual genérico | imports seletivos, lazy loading e tema |
 | JWT HS256 | simples e stateless | segredo compartilhado e revogação difícil | issuer/audience/algoritmo estritos; IdP/JWKS em produção |
 | Tokens S2S separados | JWT público não contorna gateway nem autoriza operações internas do estoque | rotação/distribuição de dois secrets | escopos distintos, comparação constante e secrets centralizados |
-| Fly + tiers econômicos Neon/Upstash | setup rápido e serviços gerenciados | Fly é cobrado após trial; dois backends ficam ativos, além de quotas/SPOFs | orçamento explícito, pool 5, readiness; avaliar Flycast ou outra rede privada |
-| OpenTelemetry + Prometheus + Jaeger | padrões abertos, métricas e traces distribuídos ponta a ponta (HTTP + PostgreSQL + RabbitMQ) | mais componentes e cardinalidade | tags controladas, profile opcional, `rabbitmq_prometheus` e dashboards provisionados |
+| Microsoft Azure nativa via Portal (sem IaC) | VNet privada, Managed Identity, Key Vault, KEDA RabbitMQ e OIDC sem código IaC para manter | requer seguir o checklist manual de 10 passos no Portal ao criar novos ambientes | guia passo a passo no `README.md` + CD automatizado em `cd-staging.yml`/`cd-prod.yml` |
+| OpenTelemetry + Prometheus + Jaeger / Azure Monitor | padrões abertos, métricas e traces distribuídos ponta a ponta (HTTP + PostgreSQL + RabbitMQ) | mais componentes e cardinalidade | tags controladas, profile opcional local, OTLP Agent no Container Apps Environment e dashboards provisionados |
 
 ## Limitações e próximos passos
 
-1. Não há deploy nem URL ativa: em 16/08/2026, os três hosts Fly não resolvem DNS e a origem Vercel prevista responde `404`.
-2. Não há IdP/emissor de JWT, refresh token, revogação nem RBAC de usuário; produção deve usar OIDC/JWKS e tokens curtos.
-3. Os `fly.toml` mantêm uma única máquina sempre ativa para cada backend e não configuram multi-região/read replica; isso evita falha de wake-up em `.internal`, mas não é HA e gera custo contínuo.
-4. Os serviços Fly possuem `http_service` público para health/deploy. As rotas de negócio e métricas rejeitam acesso sem o segredo do gateway, e a SPA usa apenas o gateway; isolamento de rede total ainda exigiria apps privados/firewall e um plano operacional específico.
-5. Os testes de integração reais contra PostgreSQL 16, Redis 7 e RabbitMQ 4 estão versionados e integrados ao `ci.yml`, mas ficaram condicionados na execução local porque o daemon Docker local estava desligado; a validação completa de ponta a ponta depende de executar a stack Docker ou o workflow remoto de CI.
-6. Idempotência expirada é removida ao reuso; falta um job periódico de limpeza global (inclusive para retenção/expurgo histórico de `outbox_messages` publicados e `inbox_messages` antigos).
-7. Redis ainda não implementa cache de saldo; tratá-lo como opcional evita uma dependência dura sem benefício.
-8. A API usa `cursor/limit`, não os parâmetros literais `page/pageSize`, para atender keyset/infinite scroll exigidos em outra seção do enunciado.
-9. As migrations são gerenciadas pelo EF Core, mas índices concorrentes, constraints PostgreSQL e configurações de role continuam em SQL explícito; gerar migrations futuras exige revisar o SQL produzido antes do deploy.
-10. SLOs e dashboards existem como objetivos/visualização local, mas não há Alertmanager, on-call, histórico de produção ou evidência de SLO medido.
-11. Staging e produção possuem workflows separados e secrets isolados, mas nenhum run/deploy foi comprovado; os hosts configurados não devem ser apresentados como ambientes ativos.
-12. A opção de inteligência artificial era diferencial opcional e não foi implementada, evitando custo/risco fora do núcleo fiscal.
-13. O runtime .NET `8.0-noble` atualizado mantém patches de segurança do SO após o fim do suporte oficial de imagens chiseled do .NET 8, porém o objetivo antigo de imagem Go abaixo de 20 MB não se aplica diretamente; os tamanhos finais não foram medidos porque o daemon Docker local estava indisponível.
-14. Falhas ambíguas na impressão síncrona agora agendam reconciliação assíncrona via Outbox (`faturamento.baixa.solicitada`) para conclusão automática via RabbitMQ; ainda assim, ignorar `locked_until` em update/delete permanece bloqueado por segurança até que o evento de confirmação ou rejeição finalize a claim.
-15. O `vercel.json` é compartilhado e sua CSP permite os gateways de produção e staging no `connect-src`; o build escolhe apenas um endpoint e os secrets são isolados, mas configurações de header por projeto/domínio reduziriam ainda mais a comunicação cross-environment.
+1. Não há ambiente Azure provisionado neste momento: todos os recursos descritos no `README.md` dependem do cadastro na assinatura Azure do usuário e da primeira execução dos workflows `cd-staging.yml`/`cd-prod.yml`.
+2. Não há IdP/emissor de JWT, refresh token, revogação nem RBAC de usuário; produção deve usar Microsoft Entra ID / OIDC com JWKS e tokens curtos.
+3. No modo RabbitMQ containerizado interno (`ca-korpo-rabbitmq-<env>` com `min=1, max=1` + Azure Files), o broker é single-node e representa SPOF momentâneo durante reinicializações; para HA ativa em produção crítica, basta apontar o secret `rabbitmq-url` no Key Vault para um cluster RabbitMQ gerenciado (`amqps://`).
+4. Os testes de integração reais contra PostgreSQL 16, Redis 7 e RabbitMQ 4 estão versionados e integrados ao `ci.yml`, mas ficaram condicionados na execução local porque o daemon Docker local estava desligado; a validação completa de ponta a ponta depende de executar a stack Docker ou o workflow remoto de CI.
+5. Idempotência expirada é removida ao reuso; falta um job periódico de limpeza global (inclusive para retenção/expurgo histórico de `outbox_messages` publicados e `inbox_messages` antigos).
+6. Redis ainda não implementa cache de saldo; tratá-lo como opcional evita uma dependência dura sem benefício.
+7. A API usa `cursor/limit`, não os parâmetros literais `page/pageSize`, para atender keyset/infinite scroll exigidos em outra seção do enunciado.
+8. As migrations são gerenciadas pelo EF Core, mas índices concorrentes, constraints PostgreSQL e configurações de role continuam em SQL explícito; gerar migrations futuras exige revisar o SQL produzido antes do deploy.
+9. SLOs e dashboards existem como objetivos/visualização local, mas alertas de produção no Azure Monitor / Grafana precisam ser ativados após o primeiro deploy.
+10. Staging e produção possuem workflows separados e secrets isolados via GitHub Environments + Azure OIDC, mas nenhum run remoto foi executado ainda.
+11. A opção de inteligência artificial era diferencial opcional e não foi implementada, evitando custo/risco fora do núcleo fiscal.
+12. O runtime .NET `8.0-noble` atualizado mantém patches de segurança do SO após o fim do suporte oficial de imagens chiseled do .NET 8; os tamanhos finais das imagens não foram medidos localmente porque o daemon Docker estava desligado.
+13. O catálogo local `produtos_catalogo` no `faturamento-service` é eventualmente consistente via RabbitMQ (`estoque.produto.*`); em caso de criação de produto seguida imediatamente de criação de nota antes da entrega do evento (tipicamente < 1 s), a API retorna `422` até a projeção sincronizar. Se houver queda prolongada de eventos ou restauração de backup, recomenda-se um comando futuro de republicação/backfill do catálogo.

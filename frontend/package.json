@@ -13,7 +13,7 @@
   "scripts": {
     "start": "ng serve",
     "build": "ng build",
-    "build:vercel": "node tools/vercel-build.mjs",
+    "build:azure": "node tools/azure-build.mjs",
     "lint": "eslint \"src/**/*.{ts,html}\" --max-warnings=0",
     "test": "ng test",
     "test:ci": "ng test --watch=false --browsers=ChromeHeadless --code-coverage"

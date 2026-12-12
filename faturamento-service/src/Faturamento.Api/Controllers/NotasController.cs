@@ -5,7 +5,6 @@ using Faturamento.Api.Errors;
 using Faturamento.Application.DTOs;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
-using Faturamento.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -19,16 +18,13 @@ public sealed class NotasController : ControllerBase
     public const string NomeCabecalhoIdempotencia = "Idempotency-Key";
     public const string NomeCabecalhoReplay = "Idempotency-Replayed";
 
-    private readonly IImprimirNotaUseCase _casoUsoImpressao;
     private readonly IImprimirNotaAsyncUseCase _casoUsoImpressaoAsync;
     private readonly NotaUseCases _casosUsoNota;
 
     public NotasController(
-        IImprimirNotaUseCase casoUsoImpressao,
         IImprimirNotaAsyncUseCase casoUsoImpressaoAsync,
         NotaUseCases casosUsoNota)
     {
-        _casoUsoImpressao = casoUsoImpressao;
         _casoUsoImpressaoAsync = casoUsoImpressaoAsync;
         _casosUsoNota = casosUsoNota;
     }
@@ -42,8 +38,6 @@ public sealed class NotasController : ControllerBase
     {
         var resultado = await _casosUsoNota.CriarAsync(
             new CriarNotaCommand(requisicao.Itens?.Select(ParaComando).ToArray()),
-            HttpContext.TraceIdentifier,
-            LerAutorizacao(),
             cancellationToken).ConfigureAwait(false);
         return resultado.EhSucesso
             ? Created($"/api/notas/{resultado.Valor!.Id:D}", resultado.Valor)
@@ -89,8 +83,6 @@ public sealed class NotasController : ControllerBase
     {
         var resultado = await _casosUsoNota.AtualizarAsync(
             new AtualizarNotaCommand(id, requisicao.Itens?.Select(ParaComando).ToArray()),
-            HttpContext.TraceIdentifier,
-            LerAutorizacao(),
             cancellationToken).ConfigureAwait(false);
         return resultado.EhSucesso
             ? Ok(resultado.Valor)
@@ -111,13 +103,13 @@ public sealed class NotasController : ControllerBase
 
     [HttpPost("/notas/{id:guid}/imprimir")]
     [HttpPost("/api/notas/{id:guid}/imprimir")]
-    [ProducesResponseType(typeof(ImprimirNotaResponse), StatusCodes.Status200OK)]
+    [HttpPost("/notas/{id:guid}/imprimir-async")]
+    [HttpPost("/api/notas/{id:guid}/imprimir-async")]
+    [ProducesResponseType(typeof(ImprimirNotaAsyncResponse), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Imprimir(Guid id, CancellationToken cancellationToken)
     {
         if (!Request.Headers.TryGetValue(NomeCabecalhoIdempotencia, out var valoresChave))
@@ -127,51 +119,7 @@ public sealed class NotasController : ControllerBase
 
         if (valoresChave.Count != 1 ||
             string.IsNullOrWhiteSpace(valoresChave[0]) ||
-            valoresChave[0]!.Trim().Length > ImprimirNotaUseCase.TamanhoMaximoChaveIdempotencia)
-        {
-            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaInvalida);
-        }
-
-        var resultado = await _casoUsoImpressao.ExecutarAsync(
-            id,
-            valoresChave[0],
-            HttpContext.TraceIdentifier,
-            LerAutorizacao(),
-            cancellationToken).ConfigureAwait(false);
-        if (resultado.EhFalha)
-        {
-            return ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
-        }
-
-        if (resultado.Valor!.Reexecutado)
-        {
-            Response.Headers[NomeCabecalhoReplay] = "true";
-        }
-
-        return Ok(new ImprimirNotaResponse(
-            resultado.Valor.Id,
-            resultado.Valor.Numero,
-            resultado.Valor.Status.ParaValorBanco(),
-            resultado.Valor.FechadaEm));
-    }
-
-    [HttpPost("/notas/{id:guid}/imprimir-async")]
-    [HttpPost("/api/notas/{id:guid}/imprimir-async")]
-    [ProducesResponseType(typeof(ImprimirNotaAsyncResponse), StatusCodes.Status202Accepted)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> ImprimirAssincrono(Guid id, CancellationToken cancellationToken)
-    {
-        if (!Request.Headers.TryGetValue(NomeCabecalhoIdempotencia, out var valoresChave))
-        {
-            return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaObrigatoria);
-        }
-
-        if (valoresChave.Count != 1 ||
-            string.IsNullOrWhiteSpace(valoresChave[0]) ||
-            valoresChave[0]!.Trim().Length > ImprimirNotaUseCase.TamanhoMaximoChaveIdempotencia)
+            valoresChave[0]!.Trim().Length > ImprimirNotaAsyncUseCase.TamanhoMaximoChaveIdempotencia)
         {
             return ApiProblemDetails.DoErro(HttpContext, ErrosDominio.ChaveIdempotenciaInvalida);
         }
@@ -192,7 +140,7 @@ public sealed class NotasController : ControllerBase
         }
 
         return Accepted(
-            $"/api/notas/{resultado.Valor.NotaId:D}",
+            $"/api/notas/{resultado.Valor.NotaId:D}/impressao",
             new ImprimirNotaAsyncResponse(
                 resultado.Valor.NotaId,
                 resultado.Valor.OperacaoId,
@@ -202,11 +150,31 @@ public sealed class NotasController : ControllerBase
                 resultado.Valor.CorrelationId));
     }
 
+    [HttpGet("/notas/{id:guid}/impressao")]
+    [HttpGet("/api/notas/{id:guid}/impressao")]
+    [ProducesResponseType(typeof(StatusImpressaoNotaResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ObterStatusImpressao(Guid id, CancellationToken cancellationToken)
+    {
+        var resultado = await _casoUsoImpressaoAsync.ObterStatusAsync(id, cancellationToken)
+            .ConfigureAwait(false);
+        if (resultado.EhFalha)
+        {
+            return ApiProblemDetails.DoErro(HttpContext, resultado.Erro);
+        }
+
+        var valor = resultado.Valor!;
+        return Ok(new StatusImpressaoNotaResponse(
+            valor.NotaId,
+            valor.Numero,
+            valor.StatusNota,
+            valor.StatusImpressao,
+            valor.FechadaEm,
+            valor.ErroCodigo,
+            valor.ErroMensagem));
+    }
+
     private static NotaItemCommand ParaComando(ItemNotaRequest item) => new(
         item.ProdutoId,
         item.Quantidade);
-
-    private string? LerAutorizacao() => Request.Headers.Authorization.Count == 1
-        ? Request.Headers.Authorization[0]
-        : null;
 }

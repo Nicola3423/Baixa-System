@@ -1,9 +1,16 @@
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, retry } from 'rxjs';
+import { Observable, concatMap, last, retry, take, takeWhile, timer } from 'rxjs';
 import { environment } from '../../../../environments/environment';
 import { exponentialRetryDelay } from '../../../core/services/retry';
-import { CreateNotaRequest, ImprimirNotaResponse, NotaFiscal, NotaPage, UpdateNotaRequest } from '../models/nota';
+import {
+  CreateNotaRequest,
+  ImprimirNotaResponse,
+  NotaFiscal,
+  NotaPage,
+  StatusImpressaoNota,
+  UpdateNotaRequest,
+} from '../models/nota';
 
 @Injectable({ providedIn: 'root' })
 export class NotasService {
@@ -42,6 +49,26 @@ export class NotasService {
     const headers = new HttpHeaders().set('Idempotency-Key', idempotencyKey);
     return this.http.post<ImprimirNotaResponse>(`${this.url}/${id}/imprimir`, null, { headers }).pipe(
       retry({ count: 3, delay: exponentialRetryDelay }),
+    );
+  }
+
+  getPrintStatus(id: string): Observable<StatusImpressaoNota> {
+    return this.http.get<StatusImpressaoNota>(`${this.url}/${id}/impressao`);
+  }
+
+  waitForPrintCompletion(
+    id: string,
+    pollIntervalMs = 400,
+    maxAttempts = 20,
+  ): Observable<StatusImpressaoNota> {
+    return timer(0, pollIntervalMs).pipe(
+      take(maxAttempts),
+      concatMap(() => this.getPrintStatus(id)),
+      takeWhile(
+        (status) => status.statusImpressao === 'PROCESSANDO' || status.statusImpressao === 'PENDENTE',
+        true,
+      ),
+      last(),
     );
   }
 }

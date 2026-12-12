@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Faturamento.Domain.Common;
 using Faturamento.Infrastructure.Persistence;
 using Npgsql;
 using NpgsqlTypes;
@@ -30,15 +29,4 @@ internal static class ImpressaoSqlHelper
         parametro.Value = valor;
         comando.Parameters.Add(parametro);
     }
-
-    public static short ObterStatusResposta(TipoErro tipo) => tipo switch
-    {
-        TipoErro.Validacao => 400,
-        TipoErro.NaoEncontrado => 404,
-        TipoErro.Conflito => 409,
-        TipoErro.SaldoInsuficiente => 422,
-        TipoErro.DependenciaIndisponivel or TipoErro.TempoLimiteDependencia => 503,
-        TipoErro.Cancelado => 408,
-        _ => 500,
-    };
 }

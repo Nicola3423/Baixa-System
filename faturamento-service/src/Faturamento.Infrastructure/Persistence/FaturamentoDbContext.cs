@@ -22,6 +22,9 @@ public sealed class FaturamentoDbContext : DbContext
     public DbSet<InboxMensagemFaturamentoRegistro> InboxMensagens =>
         Set<InboxMensagemFaturamentoRegistro>();
 
+    public DbSet<ProdutoCatalogoRegistro> ProdutosCatalogo =>
+        Set<ProdutoCatalogoRegistro>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
         ConfigurarModelo(modelBuilder);
 
@@ -37,5 +40,6 @@ public sealed class FaturamentoDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ChaveIdempotenciaConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxMensagemFaturamentoConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMensagemFaturamentoConfiguration());
+        modelBuilder.ApplyConfiguration(new ProdutoCatalogoConfiguration());
     }
 }

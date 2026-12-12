@@ -16,9 +16,9 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { RouterLink } from '@angular/router';
-import { EMPTY, Subject, catchError, exhaustMap, finalize } from 'rxjs';
+import { EMPTY, Observable, Subject, catchError, exhaustMap, finalize, of, switchMap } from 'rxjs';
 import { StatusBadgeComponent } from '../components/status-badge.component';
-import { NotaFiscal } from '../models/nota';
+import { NotaFiscal, StatusImpressaoNota } from '../models/nota';
 import { NotasService } from '../services/notas.service';
 
 @Component({
@@ -322,6 +322,20 @@ export class NotaListComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.printingId.set(nota.id);
     this.service.print(nota.id, idempotencyKey).pipe(
+      switchMap((accepted): Observable<StatusImpressaoNota> => {
+        if (accepted.status === 'FECHADA') {
+          return of({
+            notaId: accepted.notaId,
+            numero: accepted.numero,
+            statusNota: 'FECHADA',
+            statusImpressao: 'CONCLUIDA',
+            fechadaAt: accepted.fechadaAt,
+            erroCodigo: null,
+            erroMensagem: null,
+          });
+        }
+        return this.service.waitForPrintCompletion(accepted.notaId);
+      }),
       catchError((error: unknown) => {
         // O interceptor global é o único responsável pelo feedback de 503, evitando dois SnackBars.
         if (!this.isServiceUnavailable(error)) {
@@ -332,10 +346,28 @@ export class NotaListComponent implements OnInit, AfterViewInit, OnDestroy {
       finalize(() => this.printingId.set(null)),
       takeUntilDestroyed(this.destroyRef),
     ).subscribe((result) => {
-      this.notes.update((current) => current.map((item) => item.id === result.id
-        ? { ...item, status: result.status, fechadaAt: result.fechadaAt }
-        : item));
-      this.snackBar.open(`Nota #${result.numero} impressa e estoque debitado com sucesso.`, 'Fechar', { duration: 4500 });
+      if (result.statusImpressao === 'CONCLUIDA') {
+        this.notes.update((current) => current.map((item) => item.id === result.notaId
+          ? { ...item, status: 'FECHADA', fechadaAt: result.fechadaAt }
+          : item));
+        this.snackBar.open(`Nota #${result.numero} impressa e estoque debitado com sucesso.`, 'Fechar', { duration: 4500 });
+        return;
+      }
+
+      if (result.statusImpressao === 'FALHA') {
+        this.snackBar.open(
+          result.erroMensagem ?? 'A baixa de estoque foi rejeitada.',
+          'Fechar',
+          { duration: 6000 },
+        );
+        return;
+      }
+
+      this.snackBar.open(
+        `Impressão da nota #${result.numero} em processamento assíncrono via RabbitMQ.`,
+        'Fechar',
+        { duration: 5000 },
+      );
     });
   }
 

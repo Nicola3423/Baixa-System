@@ -1,3 +1,4 @@
+using Faturamento.Application.DTOs;
 using Faturamento.Domain.Common;
 
 namespace Faturamento.Application.Interfaces;
@@ -22,6 +23,10 @@ public interface IImpressaoAssincronaRepository
         string? traceState,
         CancellationToken cancellationToken);
 
+    Task<Resultado<StatusImpressaoNotaDto>> ObterStatusImpressaoAsync(
+        Guid notaFiscalId,
+        CancellationToken cancellationToken);
+
     Task<Resultado<bool>> ConcluirPorEventoAsync(
         Guid mensagemId,
         Guid operacaoId,
@@ -36,13 +41,5 @@ public interface IImpressaoAssincronaRepository
         string codigoErro,
         string motivo,
         string correlationId,
-        CancellationToken cancellationToken);
-
-    Task<Resultado> EnfileirarReconciliacaoAsync(
-        Guid notaFiscalId,
-        string chaveIdempotenciaDownstream,
-        string correlationId,
-        string? traceParent,
-        string? traceState,
         CancellationToken cancellationToken);
 }

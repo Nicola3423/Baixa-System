@@ -46,7 +46,6 @@ internal static class PersistenceAndMessagingExtensions
         servicos.AddScoped<IEstoqueBaixaEventoHandler, EfEstoqueBaixaEventoHandler>();
         servicos.AddScoped<BaixaEstoqueEventoProcessor>();
         servicos.AddScoped<ProdutoUseCases>();
-        servicos.AddScoped<BaixaEstoqueUseCases>();
 
         servicos.AddSingleton<IDatabaseReadinessProbe, DatabaseReadinessProbe>();
         servicos.AddSingleton<IRedisReadinessProbe, RedisReadinessProbe>();

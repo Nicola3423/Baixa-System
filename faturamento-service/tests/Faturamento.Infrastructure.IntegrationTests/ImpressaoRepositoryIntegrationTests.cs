@@ -1,11 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
-using Faturamento.Application.DTOs;
-using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
 using Faturamento.Domain.Common;
 using Faturamento.Domain.Entities;
-using Faturamento.Domain.Enums;
 using Faturamento.Infrastructure.Messaging;
 using Faturamento.Infrastructure.Persistence;
 using Faturamento.Infrastructure.Repositories;
@@ -17,278 +12,6 @@ namespace Faturamento.Infrastructure.IntegrationTests;
 
 public sealed class ImpressaoRepositoryIntegrationTests
 {
-    [PostgresFact]
-    public async Task ReservaConcluida_EhReexecutadaSemCriarNovaReserva()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var chave = $"integration-replay-{Guid.NewGuid():N}";
-        var hash = CalcularHashRequisicao(notaId);
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
-
-            var reservada = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-            var concluida = await repositorio.ConcluirAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-            var reexecutada = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-
-            Assert.True(reservada.EhSucesso);
-            Assert.False(reservada.Valor!.Reexecutado);
-            Assert.True(concluida.EhSucesso);
-            Assert.Equal(StatusNF.Fechada, concluida.Valor!.Status);
-            Assert.True(reexecutada.EhSucesso);
-            Assert.True(reexecutada.Valor!.Reexecutado);
-            Assert.Equal(StatusNF.Fechada, reexecutada.Valor.NotaFiscal.Status);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
-    [PostgresFact]
-    public async Task RejeicaoConfirmadaEstoque_LiberaReservaEMantemNotaAberta()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var chave = $"integration-failure-{Guid.NewGuid():N}";
-        var hash = CalcularHashRequisicao(notaId);
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
-
-            var reservada = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-            var falhou = await repositorio.RegistrarFalhaAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                ErrosDominio.SaldoInsuficiente,
-                CancellationToken.None);
-            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
-
-            Assert.True(reservada.EhSucesso);
-            Assert.True(falhou.EhSucesso);
-            Assert.Equal("ABERTA", estado.StatusNota);
-            Assert.Null(estado.FechadaEm);
-            Assert.Equal("FAILED", estado.StatusIdempotencia);
-            Assert.Equal((short)422, estado.StatusResposta);
-
-            var reservadaNovamente = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-            Assert.True(reservadaNovamente.EhSucesso);
-            Assert.False(reservadaNovamente.Valor!.Reexecutado);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
-    [PostgresFact]
-    public async Task CommitRemotoComRespostaPerdida_BloqueiaMutacoesAteReplayFecharNota()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var chave = $"integration-ambiguous-{Guid.NewGuid():N}";
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorioImpressao = new NpgsqlImpressaoRepository(gerenciador);
-            var estoque = new EstoqueClientCommitERespostaPerdida();
-            var casoUso = new ImprimirNotaUseCase(repositorioImpressao, estoque);
-
-            var primeiraTentativa = await casoUso.ExecutarAsync(
-                notaId,
-                chave,
-                "integration-ambiguous-first",
-                "Bearer integration-token",
-                CancellationToken.None);
-            var estadoAmbiguo = await LerEstadoAsync(stringConexao, notaId, chave);
-
-            Assert.True(primeiraTentativa.EhFalha);
-            Assert.Equal(ErrosDominio.TempoLimiteEstoque, primeiraTentativa.Erro);
-            Assert.Equal(1, estoque.ContagemCommitsBaixa);
-            Assert.Equal("ABERTA", estadoAmbiguo.StatusNota);
-            Assert.Equal("PROCESSING", estadoAmbiguo.StatusIdempotencia);
-            Assert.False(estadoAmbiguo.LeaseAtivo);
-
-            var substituto = ItemNota.Restaurar(
-                Guid.NewGuid(),
-                notaId,
-                Guid.NewGuid(),
-                "MUST-NOT-REPLACE",
-                "Mutação bloqueada durante reconciliação",
-                1,
-                DateTimeOffset.UtcNow).Valor!;
-            await using (var contexto = CriarContexto(gerenciador))
-            {
-                var repositorioNota = new EfNotaRepository(contexto);
-                var atualizacao = await repositorioNota.SubstituirItensAsync(
-                    notaId,
-                    [substituto],
-                    DateTimeOffset.UtcNow,
-                    CancellationToken.None);
-
-                Assert.True(atualizacao.EhFalha);
-                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, atualizacao.Erro);
-            }
-
-            await using (var contexto = CriarContexto(gerenciador))
-            {
-                var repositorioNota = new EfNotaRepository(contexto);
-                var exclusao = await repositorioNota.ExcluirAsync(
-                    notaId,
-                    CancellationToken.None);
-
-                Assert.True(exclusao.EhFalha);
-                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, exclusao.Erro);
-            }
-
-            var replay = await casoUso.ExecutarAsync(
-                notaId,
-                chave,
-                "integration-ambiguous-replay",
-                "Bearer integration-token",
-                CancellationToken.None);
-            var estadoReconciliado = await LerEstadoAsync(stringConexao, notaId, chave);
-
-            Assert.True(replay.EhSucesso);
-            Assert.Equal(StatusNF.Fechada, replay.Valor!.Status);
-            Assert.Equal(1, estoque.ContagemCommitsBaixa);
-            Assert.Equal(1, estoque.ContagemReplays);
-            Assert.Equal("FECHADA", estadoReconciliado.StatusNota);
-            Assert.Equal("COMPLETED", estadoReconciliado.StatusIdempotencia);
-            Assert.False(estadoReconciliado.LeaseAtivo);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
-    [PostgresFact]
-    public async Task ChavesDiferentes_PermitemApenasUmaReservaAtivaPorNota()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var primeiraChave = $"integration-first-{Guid.NewGuid():N}";
-        var segundaChave = $"integration-second-{Guid.NewGuid():N}";
-        var hash = CalcularHashRequisicao(notaId);
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
-
-            var primeiraTarefa = repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                primeiraChave,
-                hash,
-                CancellationToken.None);
-            var segundaTarefa = repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                segundaChave,
-                hash,
-                CancellationToken.None);
-            var resultados = await Task.WhenAll(primeiraTarefa, segundaTarefa);
-
-            Assert.Single(resultados, resultado => resultado.EhSucesso);
-            var rejeitada = Assert.Single(resultados, resultado => resultado.EhFalha);
-            Assert.Equal(ErrosDominio.IdempotenciaEmAndamento, rejeitada.Erro);
-
-            var chaveVencedora = resultados[0].EhSucesso ? primeiraChave : segundaChave;
-            var liberada = await repositorio.LiberarReservaParaRetentativaAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chaveVencedora,
-                hash,
-                CancellationToken.None);
-            Assert.True(liberada.EhSucesso);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
-    [PostgresFact]
-    public async Task Concluir_FechaNotaAtomicamentoEArmazenaResposta()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var chave = $"integration-complete-{Guid.NewGuid():N}";
-        var hash = CalcularHashRequisicao(notaId);
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
-            var reservada = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-
-            var concluida = await repositorio.ConcluirAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                hash,
-                CancellationToken.None);
-            var estado = await LerEstadoAsync(stringConexao, notaId, chave);
-
-            Assert.True(reservada.EhSucesso);
-            Assert.True(concluida.EhSucesso);
-            Assert.Equal("FECHADA", estado.StatusNota);
-            Assert.NotNull(estado.FechadaEm);
-            Assert.Equal("COMPLETED", estado.StatusIdempotencia);
-            Assert.Equal((short)200, estado.StatusResposta);
-            Assert.True(estado.PossuiCorpoResposta);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
     [PostgresFact]
     public async Task DatabaseManager_UsaLimitePoolNeonSemIoNaInicializacao()
     {
@@ -305,36 +28,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
     }
 
     [PostgresFact]
-    public async Task ChaveIdempotenciaExpirada_PodeSerReutilizadaAposVinteEQuatroHoras()
-    {
-        var stringConexao = PostgresFactAttribute.ObterStringConexao();
-        var notaId = Guid.NewGuid();
-        var chave = $"integration-expired-{Guid.NewGuid():N}";
-        await SemearNotaAbertaAsync(stringConexao, notaId);
-        await SemearIdempotenciaExpiradaAsync(stringConexao, notaId, chave);
-
-        try
-        {
-            await using var gerenciador = DatabaseManager.Criar(stringConexao);
-            var repositorio = new NpgsqlImpressaoRepository(gerenciador);
-            var reservada = await repositorio.TentarReservarAsync(
-                notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
-                chave,
-                CalcularHashRequisicao(notaId),
-                CancellationToken.None);
-
-            Assert.True(reservada.EhSucesso);
-            Assert.False(reservada.Valor!.Reexecutado);
-        }
-        finally
-        {
-            await LimparNotaAsync(stringConexao, notaId);
-        }
-    }
-
-    [PostgresFact]
-    public async Task FluxoAssincrono_SolicitaGravaOutboxConcluiPorEventoEDeduplicaInbox()
+    public async Task FluxoAssincrono_SolicitaGravaOutboxBloqueiaMutacaoConcluiPorEventoEDeduplicaInbox()
     {
         var stringConexao = PostgresFactAttribute.ObterStringConexao();
         var notaId = Guid.NewGuid();
@@ -347,15 +41,13 @@ public sealed class ImpressaoRepositoryIntegrationTests
             var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
             var outbox = new NpgsqlOutboxStore(gerenciador);
 
-            var hashAsync = Convert.ToHexString(
-                SHA256.HashData(Encoding.UTF8.GetBytes($"POST\n/notas/{notaId:D}/imprimir-async")))
-                .ToLowerInvariant();
+            var hashAsync = ImprimirNotaAsyncUseCase.CalcularHashRequisicao(notaId);
             var solicitacao = await repositorio.SolicitarImpressaoAssincronaAsync(
                 notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
                 chave,
                 hashAsync,
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
                 "corr-async-it",
                 null,
                 null,
@@ -365,12 +57,39 @@ public sealed class ImpressaoRepositoryIntegrationTests
             Assert.Equal("PROCESSANDO", solicitacao.Valor!.Status);
             Assert.False(solicitacao.Valor.Reexecutado);
 
+            var statusEmAndamento = await repositorio.ObterStatusImpressaoAsync(notaId, CancellationToken.None);
+            Assert.True(statusEmAndamento.EhSucesso);
+            Assert.Equal("PROCESSANDO", statusEmAndamento.Valor!.StatusImpressao);
+
+            // Enquanto houver reserva PROCESSING, mutações na nota devem ser bloqueadas
+            var substituto = ItemNota.Restaurar(
+                Guid.NewGuid(),
+                notaId,
+                Guid.NewGuid(),
+                "MUST-NOT-REPLACE",
+                "Mutação bloqueada durante processamento assíncrono",
+                1,
+                DateTimeOffset.UtcNow).Valor!;
+            await using (var contexto = CriarContexto(gerenciador))
+            {
+                var repositorioNota = new EfNotaRepository(contexto);
+                var atualizacao = await repositorioNota.SubstituirItensAsync(
+                    notaId,
+                    [substituto],
+                    DateTimeOffset.UtcNow,
+                    CancellationToken.None);
+                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, atualizacao.Erro);
+
+                var exclusao = await repositorioNota.ExcluirAsync(notaId, CancellationToken.None);
+                Assert.Equal(ErrosDominio.ImpressaoNotaEmAndamento, exclusao.Erro);
+            }
+
             var replay = await repositorio.SolicitarImpressaoAssincronaAsync(
                 notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
                 chave,
                 hashAsync,
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
                 "corr-async-it",
                 null,
                 null,
@@ -391,24 +110,15 @@ public sealed class ImpressaoRepositoryIntegrationTests
 
             var conflitoHash = await repositorio.SolicitarImpressaoAssincronaAsync(
                 notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
                 chave,
                 new string('b', 64),
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
                 "corr-async-it",
                 null,
                 null,
                 CancellationToken.None);
             Assert.Equal(ErrosDominio.ConflitoIdempotencia.Codigo, conflitoHash.Erro.Codigo);
-
-            var reconciliacao = await repositorio.EnfileirarReconciliacaoAsync(
-                notaId,
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
-                "corr-async-reconcile",
-                null,
-                null,
-                CancellationToken.None);
-            Assert.True(reconciliacao.EhSucesso);
 
             var eventoId = Guid.NewGuid();
             var concluida = await repositorio.ConcluirPorEventoAsync(
@@ -421,12 +131,17 @@ public sealed class ImpressaoRepositoryIntegrationTests
             Assert.True(concluida.EhSucesso);
             Assert.True(concluida.Valor);
 
+            var statusConcluido = await repositorio.ObterStatusImpressaoAsync(notaId, CancellationToken.None);
+            Assert.True(statusConcluido.EhSucesso);
+            Assert.Equal("CONCLUIDA", statusConcluido.Valor!.StatusImpressao);
+            Assert.NotNull(statusConcluido.Valor.FechadaEm);
+
             var replayConcluida = await repositorio.SolicitarImpressaoAssincronaAsync(
                 notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
                 chave,
                 hashAsync,
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
                 "corr-async-it",
                 null,
                 null,
@@ -460,7 +175,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
     }
 
     [PostgresFact]
-    public async Task EventoRejeicao_MarcaClaimFailedEMantemNotaAberta()
+    public async Task EventoRejeicao_MarcaClaimFailedExpoeErroNoStatusEMantemNotaAberta()
     {
         var stringConexao = PostgresFactAttribute.ObterStringConexao();
         var notaId = Guid.NewGuid();
@@ -472,15 +187,13 @@ public sealed class ImpressaoRepositoryIntegrationTests
             await using var gerenciador = DatabaseManager.Criar(stringConexao);
             var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
 
-            var hashAsync = Convert.ToHexString(
-                SHA256.HashData(Encoding.UTF8.GetBytes($"POST\n/notas/{notaId:D}/imprimir-async")))
-                .ToLowerInvariant();
+            var hashAsync = ImprimirNotaAsyncUseCase.CalcularHashRequisicao(notaId);
             var solicitacao = await repositorio.SolicitarImpressaoAssincronaAsync(
                 notaId,
-                ImprimirNotaUseCase.EscopoIdempotencia,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
                 chave,
                 hashAsync,
-                ImprimirNotaUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
                 "corr-rej-it",
                 null,
                 null,
@@ -508,6 +221,12 @@ public sealed class ImpressaoRepositoryIntegrationTests
             Assert.True(duplicada.EhSucesso);
             Assert.False(duplicada.Valor);
 
+            var statusFalha = await repositorio.ObterStatusImpressaoAsync(notaId, CancellationToken.None);
+            Assert.True(statusFalha.EhSucesso);
+            Assert.Equal("FALHA", statusFalha.Valor!.StatusImpressao);
+            Assert.Equal("produto.insufficient_stock", statusFalha.Valor.ErroCodigo);
+            Assert.Equal("Saldo insuficiente", statusFalha.Valor.ErroMensagem);
+
             var estado = await LerEstadoAsync(stringConexao, notaId, chave);
             Assert.Equal("ABERTA", estado.StatusNota);
             Assert.Equal("FAILED", estado.StatusIdempotencia);
@@ -518,22 +237,158 @@ public sealed class ImpressaoRepositoryIntegrationTests
         }
     }
 
+    [PostgresFact]
+    public async Task ChavesDiferentes_PermitemApenasUmaReservaAssincronaAtivaPorNota()
+    {
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var primeiraChave = $"integration-first-{Guid.NewGuid():N}";
+        var segundaChave = $"integration-second-{Guid.NewGuid():N}";
+        var hash = ImprimirNotaAsyncUseCase.CalcularHashRequisicao(notaId);
+        await SemearNotaAbertaAsync(stringConexao, notaId);
+
+        try
+        {
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
+
+            var primeiraTarefa = repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
+                primeiraChave,
+                hash,
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-1",
+                null,
+                null,
+                CancellationToken.None);
+            var segundaTarefa = repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
+                segundaChave,
+                hash,
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-2",
+                null,
+                null,
+                CancellationToken.None);
+            var resultados = await Task.WhenAll(primeiraTarefa, segundaTarefa);
+
+            Assert.Single(resultados, resultado => resultado.EhSucesso);
+            var rejeitada = Assert.Single(resultados, resultado => resultado.EhFalha);
+            Assert.Equal(ErrosDominio.IdempotenciaEmAndamento, rejeitada.Erro);
+        }
+        finally
+        {
+            await LimparNotaAsync(stringConexao, notaId);
+        }
+    }
+
+    [PostgresFact]
+    public async Task ChaveIdempotenciaExpirada_PodeSerReutilizadaAposVinteEQuatroHoras()
+    {
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var notaId = Guid.NewGuid();
+        var chave = $"integration-expired-{Guid.NewGuid():N}";
+        await SemearNotaAbertaAsync(stringConexao, notaId);
+        await SemearIdempotenciaExpiradaAsync(stringConexao, notaId, chave);
+
+        try
+        {
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            var repositorio = new NpgsqlImpressaoAssincronaRepository(gerenciador);
+            var reservada = await repositorio.SolicitarImpressaoAssincronaAsync(
+                notaId,
+                ImprimirNotaAsyncUseCase.EscopoIdempotencia,
+                chave,
+                ImprimirNotaAsyncUseCase.CalcularHashRequisicao(notaId),
+                ImprimirNotaAsyncUseCase.CriarChaveIdempotenciaDownstream(notaId),
+                "corr-expired",
+                null,
+                null,
+                CancellationToken.None);
+
+            Assert.True(reservada.EhSucesso);
+            Assert.False(reservada.Valor!.Reexecutado);
+        }
+        finally
+        {
+            await LimparNotaAsync(stringConexao, notaId);
+        }
+    }
+
+    [PostgresFact]
+    public async Task CatalogoProdutosCqrs_AplicaEventosComInboxVersionamentoESoftDelete()
+    {
+        var stringConexao = PostgresFactAttribute.ObterStringConexao();
+        var produtoId = Guid.NewGuid();
+        var msgCriacao = Guid.NewGuid();
+        var msgAtualizacao = Guid.NewGuid();
+        var msgAntiga = Guid.NewGuid();
+        var msgRemocao = Guid.NewGuid();
+
+        try
+        {
+            await using var gerenciador = DatabaseManager.Criar(stringConexao);
+            await using var contexto = CriarContexto(gerenciador);
+            var catalogo = new EfProdutoCatalogoRepository(contexto, gerenciador);
+
+            var criado = await catalogo.AplicarEventoProdutoAsync(
+                msgCriacao, produtoId, "SKU-IT-1", "Produto V1", 1, ativo: true,
+                MessagingTopology.RkProdutoCriado, "corr-cat-1", CancellationToken.None);
+            Assert.True(criado.EhSucesso && criado.Valor);
+
+            // Replay da mesma mensagem (Inbox deduplica)
+            var duplicado = await catalogo.AplicarEventoProdutoAsync(
+                msgCriacao, produtoId, "SKU-IT-1", "Produto V1", 1, ativo: true,
+                MessagingTopology.RkProdutoCriado, "corr-cat-1", CancellationToken.None);
+            Assert.True(duplicado.EhSucesso && !duplicado.Valor);
+
+            // Atualização v2
+            var atualizado = await catalogo.AplicarEventoProdutoAsync(
+                msgAtualizacao, produtoId, "SKU-IT-2", "Produto V2", 2, ativo: true,
+                MessagingTopology.RkProdutoAtualizado, "corr-cat-2", CancellationToken.None);
+            Assert.True(atualizado.EhSucesso && atualizado.Valor);
+
+            // Evento fora de ordem (v1) não sobrescreve v2
+            var foraDeOrdem = await catalogo.AplicarEventoProdutoAsync(
+                msgAntiga, produtoId, "SKU-OLD", "Antigo", 1, ativo: true,
+                MessagingTopology.RkProdutoAtualizado, "corr-cat-old", CancellationToken.None);
+            Assert.True(foraDeOrdem.EhSucesso);
+
+            var resolvidos = await catalogo.ResolverAtivosAsync([produtoId], CancellationToken.None);
+            Assert.True(resolvidos.EhSucesso);
+            var snapshot = Assert.Single(resolvidos.Valor!);
+            Assert.Equal("SKU-IT-2", snapshot.Codigo);
+            Assert.Equal("Produto V2", snapshot.Descricao);
+
+            // Remoção lógica v3 retira produto da resolução ativa
+            var removido = await catalogo.AplicarEventoProdutoAsync(
+                msgRemocao, produtoId, "SKU-IT-2", "Produto V2", 3, ativo: false,
+                MessagingTopology.RkProdutoRemovido, "corr-cat-3", CancellationToken.None);
+            Assert.True(removido.EhSucesso && removido.Valor);
+
+            var aposRemocao = await catalogo.ResolverAtivosAsync([produtoId], CancellationToken.None);
+            Assert.True(aposRemocao.EhSucesso);
+            Assert.Empty(aposRemocao.Valor!);
+        }
+        finally
+        {
+            await using var conexao = new NpgsqlConnection(stringConexao);
+            await conexao.OpenAsync();
+            await using var cmd = new NpgsqlCommand("DELETE FROM produtos_catalogo WHERE id = $1;", conexao);
+            AdicionarParametro(cmd, NpgsqlDbType.Uuid, produtoId);
+            await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
     private static async Task SemearNotaAbertaAsync(string stringConexao, Guid notaId)
     {
-        const string sqlNota = """
-            INSERT INTO notas_fiscais (id, status)
-            VALUES ($1, 'ABERTA');
-            """;
+        const string sqlNota = "INSERT INTO notas_fiscais (id, status) VALUES ($1, 'ABERTA');";
         const string sqlItem = """
             INSERT INTO itens_nota_fiscal (
-                id,
-                nota_fiscal_id,
-                produto_id,
-                produto_codigo,
-                produto_descricao,
-                quantidade
-            )
-            VALUES ($1, $2, $3, 'INTEGRATION-SKU', 'Produto de integração', 2);
+                id, nota_fiscal_id, produto_id, produto_codigo, produto_descricao, quantidade
+            ) VALUES ($1, $2, $3, 'INTEGRATION-SKU', 'Produto de integração', 2);
             """;
 
         await using var conexao = new NpgsqlConnection(stringConexao);
@@ -563,20 +418,9 @@ public sealed class ImpressaoRepositoryIntegrationTests
     {
         const string sql = """
             INSERT INTO idempotency_keys (
-                scope,
-                idempotency_key,
-                request_hash,
-                status,
-                resource_id,
-                created_at,
-                updated_at,
-                expires_at
+                scope, idempotency_key, request_hash, status, resource_id, created_at, updated_at, expires_at
             ) VALUES (
-                $1,
-                $2,
-                repeat('a', 64),
-                'FAILED',
-                $3,
+                $1, $2, repeat('a', 64), 'FAILED', $3,
                 clock_timestamp() - INTERVAL '48 hours',
                 clock_timestamp() - INTERVAL '25 hours',
                 clock_timestamp() - INTERVAL '24 hours'
@@ -586,7 +430,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
         await using var conexao = new NpgsqlConnection(stringConexao);
         await conexao.OpenAsync();
         await using var comando = new NpgsqlCommand(sql, conexao);
-        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaAsyncUseCase.EscopoIdempotencia);
         AdicionarParametro(comando, NpgsqlDbType.Varchar, chave);
         AdicionarParametro(comando, NpgsqlDbType.Uuid, notaId);
         await comando.ExecuteNonQueryAsync();
@@ -602,12 +446,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
                    nf.fechada_at,
                    ik.status,
                    ik.response_status,
-                   ik.response_body IS NOT NULL,
-                   ik.status = 'PROCESSING'
-                   AND COALESCE(
-                           ik.locked_until,
-                           ik.updated_at + INTERVAL '30 seconds'
-                       ) > clock_timestamp()
+                   ik.response_body IS NOT NULL
             FROM notas_fiscais AS nf
             JOIN idempotency_keys AS ik
               ON ik.resource_id = nf.id
@@ -620,7 +459,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
         await conexao.OpenAsync();
         await using var comando = new NpgsqlCommand(sql, conexao);
         AdicionarParametro(comando, NpgsqlDbType.Uuid, notaId);
-        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaUseCase.EscopoIdempotencia);
+        AdicionarParametro(comando, NpgsqlDbType.Varchar, ImprimirNotaAsyncUseCase.EscopoIdempotencia);
         AdicionarParametro(comando, NpgsqlDbType.Varchar, chave);
         await using var leitor = await comando.ExecuteReaderAsync();
         Assert.True(await leitor.ReadAsync());
@@ -629,8 +468,7 @@ public sealed class ImpressaoRepositoryIntegrationTests
             leitor.IsDBNull(1) ? null : leitor.GetFieldValue<DateTimeOffset>(1),
             leitor.GetString(2),
             leitor.IsDBNull(3) ? null : leitor.GetInt16(3),
-            leitor.GetBoolean(4),
-            leitor.GetBoolean(5));
+            leitor.GetBoolean(4));
     }
 
     private static async Task LimparNotaAsync(string stringConexao, Guid notaId)
@@ -656,13 +494,6 @@ public sealed class ImpressaoRepositoryIntegrationTests
         await transacao.CommitAsync();
     }
 
-    private static string CalcularHashRequisicao(Guid notaId)
-    {
-        var canonica = $"POST\n/notas/{notaId:D}/imprimir";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonica)))
-            .ToLowerInvariant();
-    }
-
     private static void AdicionarParametro(NpgsqlCommand comando, NpgsqlDbType tipo, object valor)
     {
         var parametro = comando.CreateParameter();
@@ -684,48 +515,5 @@ public sealed class ImpressaoRepositoryIntegrationTests
         DateTimeOffset? FechadaEm,
         string StatusIdempotencia,
         short? StatusResposta,
-        bool PossuiCorpoResposta,
-        bool LeaseAtivo);
-
-    private sealed class EstoqueClientCommitERespostaPerdida : IEstoqueClient
-    {
-        private BaixaEstoqueRequest? _requisicaoConfirmada;
-
-        public int ContagemCommitsBaixa { get; private set; }
-
-        public int ContagemReplays { get; private set; }
-
-        public Task<Resultado<IReadOnlyList<ProdutoSnapshot>>> ResolverProdutosAsync(
-            IReadOnlyCollection<Guid> produtoIds,
-            string correlationId,
-            string? autorizacao,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(Resultado<IReadOnlyList<ProdutoSnapshot>>.Sucesso([]));
-
-        public Task<Resultado> BaixarAsync(
-            BaixaEstoqueRequest requisicao,
-            string correlationId,
-            string? autorizacao,
-            CancellationToken cancellationToken)
-        {
-            if (_requisicaoConfirmada is null)
-            {
-                _requisicaoConfirmada = requisicao;
-                ContagemCommitsBaixa++;
-                return Task.FromResult(Resultado.Falha(ErrosDominio.TempoLimiteEstoque));
-            }
-
-            var mesmaOperacao =
-                requisicao.NotaFiscalId == _requisicaoConfirmada.NotaFiscalId &&
-                requisicao.ChaveIdempotencia == _requisicaoConfirmada.ChaveIdempotencia &&
-                requisicao.Itens.SequenceEqual(_requisicaoConfirmada.Itens);
-            if (!mesmaOperacao)
-            {
-                return Task.FromResult(Resultado.Falha(ErrosDominio.EstoqueIndisponivel));
-            }
-
-            ContagemReplays++;
-            return Task.FromResult(Resultado.Sucesso());
-        }
-    }
+        bool PossuiCorpoResposta);
 }

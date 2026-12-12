@@ -31,3 +31,13 @@ public sealed record NotaFechadaEvento(
     DateTimeOffset FechadaEm,
     string CorrelationId,
     DateTimeOffset OcorridoEm);
+
+public sealed record ProdutoDominioEvento(
+    Guid ProdutoId,
+    string Codigo,
+    string Descricao,
+    int Saldo,
+    long Versao,
+    string Acao,
+    string CorrelationId,
+    DateTimeOffset OcorridoEm);

@@ -80,16 +80,8 @@ public sealed class PostgresErrorTranslatorTests
     }
 
     [Fact]
-    public void ImpressaoSqlHelperEMensageriaQueries_MapeiamStatusEAgregamItens()
+    public void ImpressaoMensageriaQueriesEMapeamentoStatus_CobremAgregacaoETodosOsEstados()
     {
-        Assert.Equal((short)400, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.Validacao));
-        Assert.Equal((short)404, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.NaoEncontrado));
-        Assert.Equal((short)409, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.Conflito));
-        Assert.Equal((short)422, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.SaldoInsuficiente));
-        Assert.Equal((short)503, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.DependenciaIndisponivel));
-        Assert.Equal((short)408, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.Cancelado));
-        Assert.Equal((short)500, ImpressaoSqlHelper.ObterStatusResposta(TipoErro.Inesperado));
-
         var notaId = Guid.NewGuid();
         var produtoId = Guid.NewGuid();
         var item1 = ItemNota.Restaurar(Guid.NewGuid(), notaId, produtoId, "SKU-1", "Item 1", 3, DateTimeOffset.UtcNow).Valor!;
@@ -105,6 +97,22 @@ public sealed class PostgresErrorTranslatorTests
         var overflow2 = ItemNota.Restaurar(Guid.NewGuid(), notaId, produtoId, "SKU-1", "Item 1", 1, DateTimeOffset.UtcNow).Valor!;
         var falhaOverflow = ImpressaoMensageriaQueries.AgregarItensEvento([overflow1, overflow2]);
         Assert.Equal(ErrosDominio.QuantidadeItemInvalida, falhaOverflow.Erro);
+
+        var agora = DateTimeOffset.UtcNow;
+        Assert.Equal(
+            "CONCLUIDA",
+            NpgsqlImpressaoAssincronaRepository.MapearStatusImpressao(notaId, 1, "FECHADA", agora, "COMPLETED", null, null).StatusImpressao);
+        Assert.Equal(
+            "PROCESSANDO",
+            NpgsqlImpressaoAssincronaRepository.MapearStatusImpressao(notaId, 1, "ABERTA", null, "PROCESSING", null, null).StatusImpressao);
+        var falha = NpgsqlImpressaoAssincronaRepository.MapearStatusImpressao(
+            notaId, 1, "ABERTA", null, "FAILED", "produto.insufficient_stock", "Sem saldo");
+        Assert.Equal("FALHA", falha.StatusImpressao);
+        Assert.Equal("produto.insufficient_stock", falha.ErroCodigo);
+        Assert.Equal("Sem saldo", falha.ErroMensagem);
+        Assert.Equal(
+            "PENDENTE",
+            NpgsqlImpressaoAssincronaRepository.MapearStatusImpressao(notaId, 1, "ABERTA", null, null, null, null).StatusImpressao);
     }
 
     private static PostgresException CriarPostgresException(string sqlState, string? constraintName = null) =>

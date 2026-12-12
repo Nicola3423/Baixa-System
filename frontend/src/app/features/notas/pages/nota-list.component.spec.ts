@@ -57,7 +57,7 @@ describe('NotaListComponent', () => {
     Object.defineProperty(window, 'IntersectionObserver', { configurable: true, writable: true, value: IntersectionObserverStub });
     spyOn(window, 'requestAnimationFrame').and.returnValue(99);
     spyOn(window, 'cancelAnimationFrame');
-    notas = jasmine.createSpyObj<NotasService>('NotasService', ['list', 'print', 'delete']);
+    notas = jasmine.createSpyObj<NotasService>('NotasService', ['list', 'print', 'waitForPrintCompletion', 'delete']);
     snackBar = jasmine.createSpyObj<MatSnackBar>('MatSnackBar', ['open']);
 
     await TestBed.configureTestingModule({
@@ -143,18 +143,96 @@ describe('NotaListComponent', () => {
     expect(snackBar.open).toHaveBeenCalled();
   });
 
-  it('gera chave idempotente e atualiza a nota impressa', () => {
+  it('gera chave idempotente, aceita 202 e atualiza a nota após concluir via RabbitMQ', () => {
     const unrelatedNote = { ...openNote, id: 'note-2', numero: 2 };
     notas.list.and.returnValue(of({ items: [openNote, unrelatedNote], nextCursor: null, hasMore: false }));
-    notas.print.and.returnValue(of({ id: openNote.id, numero: 1, status: 'FECHADA', fechadaAt: '2026-08-16T11:00:00Z' }));
+    notas.print.and.returnValue(of({
+      notaId: openNote.id,
+      operacaoId: openNote.id,
+      numero: 1,
+      status: 'PROCESSANDO',
+      fechadaAt: null,
+      correlationId: 'corr-1',
+    }));
+    notas.waitForPrintCompletion.and.returnValue(of({
+      notaId: openNote.id,
+      numero: 1,
+      statusNota: 'FECHADA',
+      statusImpressao: 'CONCLUIDA',
+      fechadaAt: '2026-08-16T11:00:00Z',
+      erroCodigo: null,
+      erroMensagem: null,
+    }));
     createComponent();
 
     component.print(openNote);
 
     expect(notas.print).toHaveBeenCalledWith(openNote.id, jasmine.stringMatching(/^[0-9a-f-]{36}$/i));
+    expect(notas.waitForPrintCompletion).toHaveBeenCalledOnceWith(openNote.id);
     expect(component.notes()[0].status).toBe('FECHADA');
     expect(component.notes()[1]).toEqual(unrelatedNote);
     expect(component.printingId()).toBeNull();
+  });
+
+  it('conclui imediatamente em replay de nota já fechada e trata rejeição ou processamento pendente', () => {
+    notas.list.and.returnValue(of({ items: [openNote], nextCursor: null, hasMore: false }));
+    notas.print.and.returnValue(of({
+      notaId: openNote.id,
+      operacaoId: openNote.id,
+      numero: 1,
+      status: 'FECHADA',
+      fechadaAt: '2026-08-16T11:00:00Z',
+      correlationId: 'corr-replay',
+    }));
+    createComponent();
+
+    component.print(openNote);
+    expect(notas.waitForPrintCompletion).not.toHaveBeenCalled();
+    expect(component.notes()[0].status).toBe('FECHADA');
+
+    // Rejeição assíncrona reportada no status
+    component.notes.set([openNote]);
+    snackBar.open.calls.reset();
+    notas.print.and.returnValue(of({
+      notaId: openNote.id,
+      operacaoId: openNote.id,
+      numero: 1,
+      status: 'PROCESSANDO',
+      fechadaAt: null,
+      correlationId: 'corr-fail',
+    }));
+    notas.waitForPrintCompletion.and.returnValue(of({
+      notaId: openNote.id,
+      numero: 1,
+      statusNota: 'ABERTA',
+      statusImpressao: 'FALHA',
+      fechadaAt: null,
+      erroCodigo: 'produto.insufficient_stock',
+      erroMensagem: 'Saldo insuficiente.',
+    }));
+
+    component.print(openNote);
+    expect(component.notes()[0].status).toBe('ABERTA');
+    expect(snackBar.open).toHaveBeenCalledWith('Saldo insuficiente.', 'Fechar', { duration: 6000 });
+
+    // Ainda em processamento após limite de polling
+    snackBar.open.calls.reset();
+    notas.waitForPrintCompletion.and.returnValue(of({
+      notaId: openNote.id,
+      numero: 1,
+      statusNota: 'ABERTA',
+      statusImpressao: 'PROCESSANDO',
+      fechadaAt: null,
+      erroCodigo: null,
+      erroMensagem: null,
+    }));
+
+    component.print(openNote);
+    expect(snackBar.open).toHaveBeenCalledWith(
+      'Impressão da nota #1 em processamento assíncrono via RabbitMQ.',
+      'Fechar',
+      { duration: 5000 },
+    );
   });
 
   it('deixa o feedback de 503 exclusivamente para o interceptor global', () => {

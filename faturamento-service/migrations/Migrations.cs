@@ -784,3 +784,89 @@ public sealed class M00027TuneMessagingAutovacuum : Migration
         );
         """);
 }
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261212010028_CreateProdutosCatalogoTable")]
+public sealed class M00028CreateProdutosCatalogoTable : Migration
+{
+    public override void Up() => Execute.Sql("""
+        CREATE TABLE IF NOT EXISTS produtos_catalogo (
+            id uuid NOT NULL,
+            codigo character varying(64) NOT NULL,
+            descricao character varying(200) NOT NULL,
+            ativo boolean NOT NULL DEFAULT true,
+            versao bigint NOT NULL,
+            atualizado_em timestamp with time zone NOT NULL DEFAULT clock_timestamp()
+        );
+        """);
+
+    public override void Down() => Execute.Sql("""
+        DROP TABLE IF EXISTS produtos_catalogo;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261212010029_CreateProdutosCatalogoPkIndex")]
+public sealed class M00029CreateProdutosCatalogoPkIndex : Migration
+{
+    public override void Up()
+    {
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS produtos_catalogo_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY produtos_catalogo_pkey ON produtos_catalogo (id);
+            """);
+    }
+
+    public override void Down() => Execute.Sql("""
+        DROP INDEX CONCURRENTLY IF EXISTS produtos_catalogo_pkey;
+        """);
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261212010030_AttachProdutosCatalogoPk")]
+public sealed class M00030AttachProdutosCatalogoPk : Migration
+{
+    public override void Up() => Execute.Sql("""
+        DO $$
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'produtos_catalogo_pkey'
+                  AND conrelid = 'public.produtos_catalogo'::regclass
+            ) THEN
+                ALTER TABLE produtos_catalogo
+                    ADD CONSTRAINT produtos_catalogo_pkey
+                    PRIMARY KEY USING INDEX produtos_catalogo_pkey;
+            END IF;
+        END
+        $$;
+        """);
+
+    public override void Down()
+    {
+        Execute.Sql("ALTER TABLE produtos_catalogo DROP CONSTRAINT IF EXISTS produtos_catalogo_pkey;");
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS produtos_catalogo_pkey;");
+        Execute.Sql("""
+            CREATE UNIQUE INDEX CONCURRENTLY produtos_catalogo_pkey ON produtos_catalogo (id);
+            """);
+    }
+}
+
+[EfDbContext(typeof(FaturamentoDbContext))]
+[EfMigration("20261212010031_CreateProdutosCatalogoAtivoIndex")]
+public sealed class M00031CreateProdutosCatalogoAtivoIndex : Migration
+{
+    public override void Up()
+    {
+        Execute.Sql("DROP INDEX CONCURRENTLY IF EXISTS ix_produtos_catalogo_ativo_id;");
+        Execute.Sql("""
+            CREATE INDEX CONCURRENTLY ix_produtos_catalogo_ativo_id
+                ON produtos_catalogo (id)
+                WHERE ativo = true;
+            """);
+    }
+
+    public override void Down() => Execute.Sql("""
+        DROP INDEX CONCURRENTLY IF EXISTS ix_produtos_catalogo_ativo_id;
+        """);
+}

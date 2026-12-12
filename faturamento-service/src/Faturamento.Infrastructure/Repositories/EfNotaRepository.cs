@@ -193,7 +193,7 @@ public sealed class EfNotaRepository : INotaRepository
         _dbContext.ChavesIdempotencia
             .AsNoTracking()
             .AnyAsync(chave =>
-                chave.Escopo == ImprimirNotaUseCase.EscopoIdempotencia &&
+                chave.Escopo == ImprimirNotaAsyncUseCase.EscopoIdempotencia &&
                 chave.RecursoId == id &&
                 chave.Status == "PROCESSING",
                 cancellationToken);

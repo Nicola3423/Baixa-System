@@ -380,45 +380,20 @@ public sealed class ApiContractTests : IClassFixture<EstoqueApiFactory>
     }
 
     [Fact]
-    public async Task ResolverProdutos_RejeitaJwtSemTokenDoServicoFaturamento()
+    public async Task EndpointsInternosS2S_NaoExistemNaSuperficieHttp()
     {
-        using var requisicao = CriarRequisicaoResolverProdutos([Guid.NewGuid()]);
+        using var requisicaoResolver = new HttpRequestMessage(
+            HttpMethod.Post,
+            "/api/internal/produtos/resolver")
+        {
+            Content = JsonContent.Create(new { produtoIds = new[] { Guid.NewGuid() } }),
+        };
+        requisicaoResolver.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
 
-        var resposta = await _cliente.SendAsync(requisicao);
+        var respostaResolver = await _cliente.SendAsync(requisicaoResolver);
+        Assert.Equal(HttpStatusCode.NotFound, respostaResolver.StatusCode);
 
-        Assert.Equal(HttpStatusCode.Forbidden, resposta.StatusCode);
-        Assert.Null(_fabrica.Repositorio.UltimosIdsResolvidos);
-    }
-
-    [Fact]
-    public async Task ResolverProdutos_RetornaMetadadosAutoritativosNaOrdemSolicitada()
-    {
-        var agora = DateTimeOffset.UtcNow;
-        var primeiro = Produto.Restaurar(
-            Guid.NewGuid(), "SKU-B", "Produto B", 9, 2, agora, agora, null).Valor!;
-        var segundo = Produto.Restaurar(
-            Guid.NewGuid(), "SKU-A", "Produto A", 3, 5, agora, agora, null).Valor!;
-        _fabrica.Repositorio.ResultadoResolucao =
-            Resultado<IReadOnlyList<Produto>>.Sucesso([primeiro, segundo]);
-        using var requisicao = CriarRequisicaoResolverProdutos([primeiro.Id, segundo.Id]);
-        requisicao.Headers.Add("X-Service-Token", EstoqueApiFactory.TokenServicoFaturamento);
-        requisicao.Headers.Add("X-Correlation-ID", "resolve-products:test");
-
-        var resposta = await _cliente.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
-        Assert.Equal("resolve-products:test", resposta.Headers.GetValues("X-Correlation-ID").Single());
-        Assert.Equal(primeiro.Id, corpo.GetProperty("items")[0].GetProperty("id").GetGuid());
-        Assert.Equal("SKU-B", corpo.GetProperty("items")[0].GetProperty("codigo").GetString());
-        Assert.Equal(segundo.Id, corpo.GetProperty("items")[1].GetProperty("id").GetGuid());
-        Assert.Equal([primeiro.Id, segundo.Id], _fabrica.Repositorio.UltimosIdsResolvidos);
-    }
-
-    [Fact]
-    public async Task BaixaEmLote_ExigeJwtAntesDeExecutarOperacao()
-    {
-        using var requisicao = new HttpRequestMessage(
+        using var requisicaoBaixa = new HttpRequestMessage(
             HttpMethod.Post,
             "/api/internal/estoque/baixas")
         {
@@ -428,104 +403,10 @@ public sealed class ApiContractTests : IClassFixture<EstoqueApiFactory>
                 itens = new[] { new { produtoId = Guid.NewGuid(), quantidade = 1 } },
             }),
         };
-        requisicao.Headers.Add("Idempotency-Key", "nf-impressao:unauthorized");
+        requisicaoBaixa.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
 
-        var resposta = await _cliente.SendAsync(requisicao);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, resposta.StatusCode);
-        Assert.Null(_fabrica.RepositorioBaixa.UltimoIdOperacao);
-    }
-
-    [Fact]
-    public async Task BaixaEmLote_RejeitaJwtPublicoSemTokenDoServicoFaturamento()
-    {
-        using var requisicao = CriarRequisicaoBaixaEmLote(Guid.NewGuid(), Guid.NewGuid(), 1);
-        requisicao.Headers.Add("Idempotency-Key", "public-client-cannot-debit");
-
-        var resposta = await _cliente.SendAsync(requisicao);
-
-        Assert.Equal(HttpStatusCode.Forbidden, resposta.StatusCode);
-        Assert.Null(_fabrica.RepositorioBaixa.UltimoIdOperacao);
-    }
-
-    [Fact]
-    public async Task BaixaEmLote_ExigeExatamenteUmaChaveIdempotencia()
-    {
-        using var requisicao = CriarRequisicaoBaixaEmLote(Guid.NewGuid(), Guid.NewGuid(), 1);
-        requisicao.Headers.Add("X-Service-Token", EstoqueApiFactory.TokenServicoFaturamento);
-
-        var resposta = await _cliente.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.BadRequest, resposta.StatusCode);
-        Assert.Equal("idempotency.invalid_key", corpo.GetProperty("errorCode").GetString());
-        Assert.Null(_fabrica.RepositorioBaixa.UltimoIdOperacao);
-    }
-
-    [Fact]
-    public async Task BaixaEmLote_RetornaComprovanteEEncaminhaRequisicaoNormalizada()
-    {
-        var operacaoId = Guid.NewGuid();
-        var produtoId = Guid.NewGuid();
-        using var requisicao = CriarRequisicaoBaixaEmLote(operacaoId, produtoId, 2);
-        requisicao.Headers.Add("X-Service-Token", EstoqueApiFactory.TokenServicoFaturamento);
-        requisicao.Headers.Add("Idempotency-Key", $"nf-impressao:{operacaoId:D}");
-
-        using var clienteDireto = _fabrica.CreateClient();
-        var resposta = await clienteDireto.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.OK, resposta.StatusCode);
-        Assert.Equal(operacaoId, corpo.GetProperty("operacaoId").GetGuid());
-        Assert.False(corpo.GetProperty("replayed").GetBoolean());
-        Assert.Equal($"nf-impressao:{operacaoId:D}", _fabrica.RepositorioBaixa.UltimaChaveIdempotencia);
-        var encaminhado = Assert.Single(_fabrica.RepositorioBaixa.UltimosItens!);
-        Assert.Equal(new BaixaEstoqueItem(produtoId, 2), encaminhado);
-    }
-
-    [Fact]
-    public async Task BaixaEmLote_MapeiaConflitoIdempotenciaParaRfc7807()
-    {
-        _fabrica.RepositorioBaixa.ResultadoRetornar =
-            Resultado<BaixaEstoqueResultado>.Falha(ErrosDominio.ConflitoIdempotencia);
-        using var requisicao = CriarRequisicaoBaixaEmLote(Guid.NewGuid(), Guid.NewGuid(), 1);
-        requisicao.Headers.Add("X-Service-Token", EstoqueApiFactory.TokenServicoFaturamento);
-        requisicao.Headers.Add("Idempotency-Key", "already-used");
-
-        var resposta = await _cliente.SendAsync(requisicao);
-        var corpo = await resposta.Content.ReadFromJsonAsync<JsonElement>();
-
-        Assert.Equal(HttpStatusCode.Conflict, resposta.StatusCode);
-        Assert.Equal("application/problem+json", resposta.Content.Headers.ContentType?.MediaType);
-        Assert.Equal("idempotency.payload_conflict", corpo.GetProperty("errorCode").GetString());
-        Assert.True(corpo.TryGetProperty("correlationId", out _));
-    }
-
-    private static HttpRequestMessage CriarRequisicaoBaixaEmLote(
-        Guid operacaoId,
-        Guid produtoId,
-        int quantidade)
-    {
-        var requisicao = new HttpRequestMessage(HttpMethod.Post, "/api/internal/estoque/baixas")
-        {
-            Content = JsonContent.Create(new
-            {
-                operacaoId,
-                itens = new[] { new { produtoId, quantidade } },
-            }),
-        };
-        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        return requisicao;
-    }
-
-    private static HttpRequestMessage CriarRequisicaoResolverProdutos(IReadOnlyCollection<Guid> ids)
-    {
-        var requisicao = new HttpRequestMessage(HttpMethod.Post, "/api/internal/produtos/resolver")
-        {
-            Content = JsonContent.Create(new { produtoIds = ids }),
-        };
-        requisicao.Headers.Authorization = new AuthenticationHeaderValue("Bearer", CriarToken());
-        return requisicao;
+        var respostaBaixa = await _cliente.SendAsync(requisicaoBaixa);
+        Assert.Equal(HttpStatusCode.NotFound, respostaBaixa.StatusCode);
     }
 
     private static string CriarToken(

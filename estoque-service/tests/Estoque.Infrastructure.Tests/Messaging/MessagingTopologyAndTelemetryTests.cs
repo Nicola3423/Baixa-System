@@ -12,6 +12,8 @@ public sealed class MessagingTopologyAndTelemetryTests
     public void MessagingTopology_ResolveFilasRetryDlqEAtrasosOutbox()
     {
         Assert.Equal("estoque.baixa.solicitada.dlq", MessagingTopology.ObterNomeDlq(MessagingTopology.FilaBaixaSolicitada));
+        Assert.Equal("faturamento.produtos.catalogo.dlq", MessagingTopology.ObterNomeDlq(MessagingTopology.FilaProdutosCatalogo));
+        Assert.Equal("faturamento.produtos.catalogo.retry.1s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaProdutosCatalogo, 1));
         Assert.Equal("estoque.baixa.solicitada.retry.1s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaSolicitada, 1));
         Assert.Equal("estoque.baixa.solicitada.retry.5s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaSolicitada, 2));
         Assert.Equal("estoque.baixa.solicitada.retry.30s", MessagingTopology.ObterNomeFilaRetry(MessagingTopology.FilaBaixaSolicitada, 3));

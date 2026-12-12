@@ -1,18 +1,25 @@
 # Korpo — Sistema de Notas Fiscais
 
-Monorepo de um sistema distribuído de estoque e faturamento. A stack efetiva é Angular 20.3 no frontend e ASP.NET Core 8 nos dois microsserviços, com API Gateway nginx, bancos PostgreSQL independentes, Redis como dependência opcional, EF Core Migrations, comunicação HTTP síncrona resiliente (Polly), mensageria assíncrona (RabbitMQ com Transactional Outbox/Inbox, retry, timeouts e DLQ) e observabilidade completa (logs JSON, OpenTelemetry, Prometheus, Grafana e Jaeger).
+Monorepo de um sistema distribuído **100% orientado a eventos (Event-Driven)** de estoque e faturamento, pronto para implantação completa na **Microsoft Azure** (configuração 100% pelo **Portal da Azure**, sem código IaC no repositório). A stack efetiva é Angular 20.3 no frontend e ASP.NET Core 8 nos dois microsserviços, com API Gateway nginx, bancos PostgreSQL 16 independentes, Redis como dependência opcional, EF Core Migrations, **comunicação entre microsserviços exclusivamente via RabbitMQ** (CQRS + Transactional Outbox/Inbox + Saga assíncrona + retry TTL + DLQ), observabilidade ponta a ponta (logs JSON, OpenTelemetry W3C, Prometheus, Grafana/Jaeger local e Azure Monitor/Application Insights) e CD via **GitHub Actions OIDC**.
 
-> Estado do cloud em 16/08/2026: os arquivos de Fly.io, Vercel e GitHub Actions estão preparados, mas nenhum deploy está ativo. Os três hosts Fly configurados não resolvem DNS e a origem Vercel prevista retorna `404`. Os endereços da seção [Cloud e produção](#cloud-e-produção) são alvos de configuração, não URLs publicadas.
+> Estado da nuvem: os workflows de CD Azure OIDC (`cd-staging.yml` e `cd-prod.yml`) e o build de frontend (`frontend/tools/azure-build.mjs` + `frontend/staticwebapp.config.json`) estão versionados e prontos, mas nenhum ambiente Azure foi criado a partir deste workspace. Siga o [passo a passo pelo Portal da Azure](#passo-a-passo-pelo-portal-da-azure-sem-iac) abaixo para cadastrar todos os recursos diretamente em `portal.azure.com`.
 
 ## Arquitetura
 
-### Ambiente local
+### Comunicação 100% via RabbitMQ (zero HTTP entre microsserviços)
+
+Não existe chamada HTTP direta entre `faturamento-service` e `estoque-service` (nem endpoints `/api/internal/estoque/*`, nem `EstoqueHttpClient`, nem tokens S2S entre os serviços). Os dois microsserviços conversam **somente através do RabbitMQ**:
+
+1. **Replicação de catálogo (CQRS Read Model):** toda criação, atualização ou remoção lógica em `estoque-service` grava um evento (`estoque.produto.criado`, `estoque.produto.atualizado`, `estoque.produto.removido`) no Transactional Outbox. O `faturamento-service` consome a fila `faturamento.produtos.catalogo` (com Inbox idempotente e guarda de versão) e mantém a projeção local `produtos_catalogo` no `faturamento_db`. Ao criar ou editar uma nota fiscal, o faturamento resolve os produtos **localmente no PostgreSQL**, mantendo disponibilidade mesmo se o estoque estiver fora do ar.
+2. **Impressão e baixa de estoque (Saga assíncrona):** `POST /api/notas/{id}/imprimir` (e alias `/imprimir-async`) reserva a chave de idempotência, grava o comando `faturamento.baixa.solicitada` em `outbox_messages` na mesma transação e retorna imediatamente **`202 Accepted`** com `Location: /api/notas/{id}/impressao`. O `estoque-service` consome a fila `estoque.baixa.solicitada`, aplica a baixa atômica com deduplicação dupla (`inbox_messages` + `idempotency_keys`) e emite `estoque.baixa.confirmada` ou `estoque.baixa.rejeitada`. O `faturamento-service` consome `faturamento.baixa.resultado`, fecha a nota (`FECHADA`) ou registra o motivo da rejeição, enquanto o frontend Angular realiza polling automático em `GET /api/notas/{id}/impressao`.
+
+### Ambiente local (Docker Compose)
 
 ```text
                          http://localhost:4200
 ┌─────────┐              ┌──────────────────────────┐
 │ Browser │─────────────►│ Angular 20.3             │
-└────┬────┘              │ dev server com hot reload│
+└────┬────┘              │ polling em /impressao    │
      │                   └──────────────────────────┘
      │ API: http://localhost:8080
      ▼
@@ -22,12 +29,16 @@ Monorepo de um sistema distribuído de estoque e faturamento. A stack efetiva é
 └──────────────┬──────────────────────────────────┬────────────────────┘
                │ /api/produtos                   │ /api/notas
                ▼                                  ▼
-      ┌───────────────────┐  HTTP síncrono Polly ┌──────────────────────┐
-      │ estoque-service   │◄─────────────────────│ faturamento-service  │
-      │ ASP.NET Core 8    │  (resolver/baixa)    │ ASP.NET Core 8       │
+      ┌───────────────────┐                      ┌──────────────────────┐
+      │ estoque-service   │  (SEM HTTP S2S)      │ faturamento-service  │
+      │ ASP.NET Core 8    │                      │ ASP.NET Core 8       │
       │ :8081             │                      │ :8082                │
       └────┬─────────┬────┘                      └────┬────────────┬────┘
-           │         │     AMQP (Outbox/Inbox/DLQ)    │            │
+           │         │  100% AMQP (Outbox/Inbox/DLQ)  │            │
+           │         │  • estoque.produto.* ──────────┼──► CQRS    │
+           │         │  • faturamento.baixa.solicitada◄─── Saga    │
+           │         │  • estoque.baixa.confirmada/   │            │
+           │         │    rejeitada ──────────────────┼──► Saga    │
            │         └─────────►┌──────────────────┐◄─┘            │
            │                    │ RabbitMQ 4       │               │
            │                    │ :5672 / UI:15672 │               │
@@ -37,8 +48,9 @@ Monorepo de um sistema distribuído de estoque e faturamento. A stack efetiva é
       ┌───────────────────┐                               ┌──────────────────────┐
       │ PostgreSQL 16     │                               │ PostgreSQL 16        │
       │ estoque_db :5433  │                               │ faturamento_db :5434 │
-      │ + outbox/inbox    │                               │ + outbox/inbox       │
-      └─────────┬─────────┘                               └──────────┬───────────┘
+      │ + outbox/inbox    │                               │ + produtos_catalogo  │
+      └─────────┬─────────┘                               │ + outbox/inbox       │
+                │                                         └──────────┬───────────┘
                 └───────────────────────┬────────────────────────────┘
                                         ▼
                                   ┌───────────┐
@@ -49,435 +61,423 @@ Monorepo de um sistema distribuído de estoque e faturamento. A stack efetiva é
 Perfil opcional (--profile observability):
   estoque-service + faturamento-service + rabbitmq ──► Prometheus :9090 ──► Grafana :3000
   estoque-service + faturamento-service (OTLP/W3C) ──► Jaeger     :16686 (:4317/:4318)
-
-O runner de EF Core Migrations roda antes de cada API. Não existem chaves estrangeiras entre
-bancos de microsserviços; o faturamento guarda snapshots de código/descrição e a comunicação
-entre serviços combina HTTP síncrono resiliente com mensageria assíncrona via RabbitMQ.
 ```
 
 O `docker-compose.override.yml` é carregado automaticamente e seleciona o target de desenvolvimento do frontend. Para uma execução local semelhante à produção, sem o override e com nginx servindo a SPA, use `docker compose -f docker-compose.yml up --build`.
 
-### Arquitetura cloud preparada
+### Arquitetura completa na Microsoft Azure
 
 ```text
-┌─────────┐        HTTPS         ┌────────────────────────┐
-│ Browser │─────────────────────►│ Vercel                 │
-└────┬────┘                      │ Angular SPA            │
-     │                           └────────────────────────┘
-     │ HTTPS: somente o gateway é usado pela SPA
+┌─────────┐     HTTPS CDN Global     ┌──────────────────────────────────────┐
+│ Browser │─────────────────────────►│ Azure Static Web Apps (Angular 20.3) │
+└────┬────┘                          │ staticwebapp.config.json (CSP/HSTS)  │
+     │                               └──────────────────────────────────────┘
+     │ HTTPS TLS 1.2+ (único ponto de entrada público de API)
      ▼
-┌──────────────────────────────────────────────────────────┐
-│ Fly.io — API Gateway nginx                               │
-│ JWT │ rate limit │ CORS allowlist │ TLS no Fly Proxy    │
-└──────────────────┬───────────────────────┬───────────────┘
-                   │ rede privada Fly      │ rede privada Fly
-                   ▼                       ▼
-          ┌──────────────────┐  HTTP  ┌───────────────────────┐
-          │ estoque-service  │◄───────│ faturamento-service   │
-          │ Fly.io / min 1   │        │ Fly.io + Polly / min 1│
-          └────┬─────────┬───┘        └────┬──────────────┬───┘
-               │         │   AMQPS (TLS)   │              │
-               │         └►┌─────────────┐◄┘              │
-               │           │ RabbitMQ    │                │
-               │           │ gerenciado  │                │
-               │           │ Outbox/DLQ  │                │
-               │           └─────────────┘                │
-               ▼                                          ▼
-          ┌──────────────────┐                    ┌───────────────────────┐
-          │ Neon PostgreSQL  │                    │ Neon PostgreSQL       │
-          │ estoque / pool 5 │                    │ faturamento / pool 5  │
-          └────────┬─────────┘                    └──────────┬────────────┘
-                   └────────────────────┬────────────────────┘
-                                        ▼
-                                 ┌───────────────┐
-                                 │ Upstash Redis │
-                                 │ soft dependency│
-                                 └───────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────┐
+│ Azure Virtual Network (10.0.0.0/16) — brazilsouth                                │
+│                                                                                  │
+│  ┌────────────────────────────────────────────────────────────────────────────┐  │
+│  │ Subnet snet-aca (10.0.0.0/23) — Azure Container Apps Environment          │  │
+│  │                                                                            │  │
+│  │  ┌──────────────────────────────────────────────────────────────────────┐  │  │
+│  │  │ ca-korpo-gateway-<env> (Ingress HTTPS externo, nginx + X-Gateway-Token)│  │
+│  │  └──────────────────┬───────────────────────────────────┬───────────────┘  │  │
+│  │                     │ HTTP interno (:80)                │ HTTP interno     │  │
+│  │                     ▼                                   ▼                  │  │
+│  │  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐  │  │
+│  │  │ ca-korpo-estoque-<env>          │  │ ca-korpo-faturamento-<env>      │  │  │
+│  │  │ Ingress interno • KEDA RabbitMQ │  │ Ingress interno • KEDA RabbitMQ │  │  │
+│  │  │ + job-korpo-estoque-migrations  │  │ + job-korpo-faturamento-migr.   │  │  │
+│  │  └───────────────┬─────────────────┘  └────────────────┬────────────────┘  │  │
+│  │                  │      Somente AMQP interno (:5672)   │                   │  │
+│  │                  └────────►┌───────────────────┐◄──────┘                   │  │
+│  │                            │ ca-korpo-rabbitmq │ (TCP interno, sem IP púb.)│  │
+│  │                            │ RabbitMQ 4        ├──► Azure Files (/var/lib) │  │
+│  │                            └───────────────────┘   (ou AMQPS via Key Vault)│  │
+│  └──────────────────────────────┬──────────────────────────┬──────────────────┘  │
+│                                 │                          │                     │
+│  ┌──────────────────────────────▼──────────────────────────▼──────────────────┐  │
+│  │ Subnet snet-postgres (10.0.2.0/24) + Private DNS privatelink.postgres...   │  │
+│  │ Azure Database for PostgreSQL – Flexible Server 16 (SSL Require, privado)  │  │
+│  │   • estoque_db (produtos, idempotency_keys, outbox, inbox)                 │  │
+│  │   • faturamento_db (notas, itens, produtos_catalogo, idempotency, outbox)  │  │
+│  └────────────────────────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────────────────────────┘
+           │                            │                             │
+           ▼                            ▼                             ▼
+┌─────────────────────┐  ┌──────────────────────────┐  ┌──────────────────────────┐
+│ Azure Cache for     │  │ Azure Key Vault (RBAC)   │  │ Azure Monitor            │
+│ Redis (TLS :6380)   │  │ + User-Assigned Managed  │  │ • Log Analytics (JSON)   │
+│ soft dependency     │  │   Identity (AcrPull +    │  │ • Application Insights   │
+└─────────────────────┘  │   Key Vault Secrets User)│  │ • Managed Prometheus     │
+                         │ + Azure Container Reg.   │  │ • Managed Grafana (prod) │
+                         └──────────────────────────┘  └──────────────────────────┘
 
-GitHub Actions: CI verde em main (ci.yml)
-                staging sob demanda (workflow_dispatch em cd-staging.yml) + smoke
-                promoção manual (SHA + DEPLOY) → produção na ordem:
-                estoque + /ready → faturamento + /ready
-                → gateway + /health → Vercel + smoke test
+GitHub Actions (OIDC Federated Identity — zero senhas de Service Principal ou de banco no GitHub):
+  • ci.yml:         lint .NET/Angular + testes PG/Redis/RabbitMQ + coverage 80% + Docker/Trivy
+  • cd-staging.yml: ACR build → Migration Jobs → atualização Container Apps → Static Web Apps → smoke test
+  • cd-prod.yml:    SHA de main com CI verde + DEPLOY → ACR build → Migration Jobs → Container Apps → SWA → smoke
 ```
 
-Os serviços são stateless quanto a sessão e estado de negócio. Idempotência e tabelas de Outbox/Inbox ficam no PostgreSQL; o circuit breaker é estado operacional por processo. O faturamento usa os endereços privados `.internal` para chamadas síncronas e apresenta `JWT + X-Service-Token` aos endpoints internos do estoque; eventos e comandos assíncronos trafegam pelo RabbitMQ com mensagens persistentes, confirmação de publicação (*publisher confirms*) e reconhecimento manual (*ACK*). Nas rotas de negócio, o gateway substitui qualquer `X-Gateway-Token` recebido do cliente pelo segredo interno e as APIs exigem simultaneamente esse token e um JWT válido; assim, conhecer o host público de um backend não permite contornar CORS/rate limit. O mesmo token protege `/metrics`. `/health`, `/ready` e a validação de JWT usada pelo `auth_request` permanecem sem essa credencial de gateway. O nginx re-resolve os upstreams por DNS a cada 10 segundos, em vez de congelar o IP obtido no startup.
-
-> Custo cloud: a premissa “Fly.io free tier” do enunciado está desatualizada. Em 16/08/2026, a Fly informa que novas organizações recebem apenas um trial limitado (até 2 horas de VM ou 7 dias) e depois precisam de billing; allowances gratuitas são legadas. Estoque e faturamento mantêm `min_machines_running=1`, porque o endereço privado `.internal` não acorda uma máquina parada, portanto geram custo contínuo. O gateway público pode ficar em `0` e ser acordado pelo Fly Proxy. Consulte [Free Trial](https://fly.io/docs/about/free-trial/) e [Pricing](https://fly.io/docs/about/pricing/). Os tiers de Neon, Upstash, RabbitMQ gerenciado (ex.: CloudAMQP/LavinMQ) e Vercel têm regras próprias.
+Os serviços são stateless quanto a sessão e estado de negócio. Idempotência, projeção CQRS (`produtos_catalogo`) e tabelas de Outbox/Inbox ficam no PostgreSQL. Apenas o `api-gateway` possui ingress HTTPS público no Container Apps Environment; `estoque-service`, `faturamento-service`, `rabbitmq` e o PostgreSQL Flexible Server operam exclusivamente em rede interna da VNet. Nas rotas de negócio, o gateway injeta `X-Gateway-Token` lido do Azure Key Vault via Managed Identity e as APIs validam simultaneamente esse segredo e o JWT Bearer.
 
 ## Stack efetiva
 
 | Camada | Tecnologia |
 |---|---|
-| Frontend | Angular 20.3 standalone, Angular Material/CDK 20.2, RxJS 7.8, Reactive Forms |
-| Gateway | nginx, `auth_request`, credencial gateway→API, CORS explícito e rate limiting |
-| APIs | .NET 8, ASP.NET Core Controllers, JWT Bearer, Problem Details |
-| Persistência | PostgreSQL 16, EF Core 8 nos dois serviços e Npgsql 8.0.9 como provider/pool |
-| Pool | `NpgsqlDataSource` singleton, `MinPoolSize=0`, `MaxPoolSize=5` por processo |
-| Migrações | EF Core Migrations 8 executado por runner separado do startup das réplicas |
-| Mensageria | RabbitMQ 4, `RabbitMQ.Client` 7.1.2 nativo (API async), Transactional Outbox/Inbox no PostgreSQL, Publisher Confirms, ACK manual, Retry com TTL e DLQ |
-| Redis | StackExchange.Redis 2.8.24; readiness degradada se indisponível |
-| Resiliência | Polly 8.7.0 (timeout, retry exponencial e circuit breaker HTTP) + timeouts, retry escalonado (`1s`/`5s`/`30s`), DLQ e reconciliação via Outbox na mensageria |
-| Observabilidade | logs JSON estruturados, `X-Correlation-ID`, OpenTelemetry (`ActivitySource` + W3C `traceparent` em HTTP e AMQP), Prometheus (`rabbitmq_prometheus` + `/metrics`), Grafana e Jaeger v2 (OTLP local) |
-| Containers | Docker multi-stage, runtime `aspnet:8.0-noble` com pacotes de segurança atualizados, `nginx:1.30-alpine` e usuário não-root (UID 10001 / `nginx`) |
+| Frontend | Angular 20.3 standalone, Angular Material/CDK 20.2, RxJS 7.8, Reactive Forms, polling assíncrono em `/impressao` |
+| Gateway | nginx, `auth_request`, `X-Gateway-Token`, CORS explícito, rate limiting por `X-Forwarded-For` e DNS dinâmico (`168.63.129.16` na Azure) |
+| APIs | .NET 8, ASP.NET Core Controllers, JWT Bearer, Problem Details RFC 7807, Clean Code (`Extensions/`, `Persistence/Entities`, `Persistence/Configurations`, `Repositories/Impressao`, `Messaging/*`) |
+| Persistência | PostgreSQL 16 (Azure Database for PostgreSQL Flexible Server), EF Core 8 e Npgsql 8.0.9 (`MinPoolSize=0`, `MaxPoolSize=5` por processo) |
+| Migrações | EF Core Migrations 8 executado em Container Apps Jobs (`job-korpo-*-migrations-<env>`) antes do rollout |
+| Mensageria | **100% RabbitMQ 4** (`RabbitMQ.Client` 7.1.2 nativo), CQRS (`produtos_catalogo`), Saga assíncrona (`202 Accepted`), Transactional Outbox/Inbox, Publisher Confirms, ACK manual, Retry TTL (`1s`/`5s`/`30s`), DLQ e autoscaling KEDA |
+| Redis | Azure Cache for Redis (TLS `:6380`, `StackExchange.Redis` 2.8.24); soft dependency operacional |
+| Observabilidade | logs JSON estruturados, `X-Correlation-ID`, OpenTelemetry W3C (`traceparent`/`tracestate`), Prometheus/Grafana/Jaeger locais e Log Analytics + Application Insights (OTLP Agent) + Managed Prometheus/Grafana na Azure |
+| Cloud / Deploy | Microsoft Azure **100% configurada pelo Portal da Azure (sem IaC)**: Azure Container Apps, ACR, Key Vault, Managed Identity, Azure Static Web Apps e GitHub Actions OIDC |
 
-O frontend nasceu no scaffold Angular 17, mas foi atualizado porque a árvore antiga apresentava 10 vulnerabilidades `HIGH` sem correção segura dentro daquela major; o requisito aceita Angular 17+. A versão final fixa Angular `20.3.36`, CLI/build `20.3.43`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` em flat config e TypeScript `5.9.3`. A auditoria de dependências de produção (`npm audit --omit=dev`) retorna zero vulnerabilidades.
+O frontend utiliza Angular `20.3.36`, CLI/build `20.3.43`, Material/CDK `20.2.14`, Angular ESLint `20.7.0`, ESLint `9.39.5` e TypeScript `5.9.3`, com zero vulnerabilidades em `npm audit --omit=dev`.
 
-Validação frontend final: lint aprovado, `70/70` testes, cobertura global de `97,88%` em linhas (`416/425`), `90,57%` em branches (`173/191`), `100%` em funções (`165/165`) e builds `production`, `staging` e `docker` aprovados (sem segredo/banner de desenvolvimento nos bundles publicados). Esses são resultados locais; não significam que um workflow remoto ou deploy tenha sido executado.
-
-Validação backend: `dotnet format --verify-no-changes` aprovado, builds Release com `-warnaserror` sem warnings e `146` testes unitários e de contrato aprovados localmente (`68` estoque e `78` faturamento), mais `27` testes de integração (`16` estoque e `11` faturamento cobrindo PostgreSQL, Redis e RabbitMQ) prontos para execução com os serviços nativos do CI — locais condicionados porque o daemon Docker local estava desligado. O `dotnet-ef` descobriu as `20` migrations de estoque e `27` de faturamento (incluindo `outbox_messages`, `inbox_messages`, índices `CONCURRENTLY` e autovacuum) e confirmou ambos os model snapshots sem mudanças pendentes. O CI executa `up` idempotente, rollback completo e novo `up` em PostgreSQL 16, além de testes reais contra PostgreSQL 16, Redis 7 e RabbitMQ 4 com gate de cobertura combinada de 80%.
+Validação local atual:
+- **Frontend:** ESLint aprovado (0 warnings), `72/72` testes, cobertura de `97,94%` em linhas (`429/438`), `89,50%` em branches (`179/200`) e `100%` em funções (`170/170`).
+- **Backend:** `dotnet format --verify-no-changes` aprovado, builds Release com `-warnaserror` (0 warnings, 0 erros), snapshots EF Core sem mudanças pendentes (`20` migrations em estoque e `31` migrations em faturamento, incluindo `produtos_catalogo`), e `127` testes unitários e de contrato aprovados localmente (`62` estoque e `65` faturamento), além de `24` testes de integração (`16` estoque e `8` faturamento contra PostgreSQL 16, Redis 7 e RabbitMQ 4) prontos para execução com serviços nativos no CI (ignorados localmente porque o daemon Docker local estava desligado).
+- **Workflows & Compose:** `actionlint` (0 erros) e `docker compose config --quiet` aprovados. Esses são resultados locais; workflows remotos e provisionamento Azure dependem da execução na sua conta GitHub/Azure.
 
 ## Execução local
 
 ### Pré-requisitos
 
 - Docker Desktop ou Docker Engine com Compose v2;
-- portas `3000`, `4200`, `4317`, `4318`, `5433`, `5434`, `5672`, `6379`, `8080`, `8081`, `8082`, `9090`, `15672` e `16686` livres — `3000`/`4317`/`4318`/`9090`/`16686` só no perfil de observabilidade;
-- um JWT HS256 válido para as rotas de negócio. O repositório inclui um gerador restrito a desenvolvimento/CI, nunca ao runtime publicado; produção continua dependendo de um IdP externo;
-- apenas para executar fora de containers: .NET SDK 8 e Node.js 20.19 ou superior. Não há código Go neste repositório.
+- portas `3000`, `4200`, `4317`, `4318`, `5433`, `5434`, `5672`, `6379`, `8080`, `8081`, `8082`, `9090`, `15672` e `16686` livres (`3000`/`4317`/`4318`/`9090`/`16686` apenas no perfil `observability`);
+- apenas para desenvolvimento fora de containers: .NET SDK 8 e Node.js 20.19+.
 
 ### Variáveis de ambiente
 
-Os defaults do Compose são exclusivos para desenvolvimento. Para personalizar, copie `.env.example` para `.env`. Nunca reutilize os valores de exemplo em produção.
+Copie [`.env.example`](.env.example) para `.env` se desejar sobrescrever os defaults locais. Nunca reutilize segredos de exemplo em staging ou produção.
 
 | Grupo | Variáveis principais |
 |---|---|
-| PostgreSQL | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `ESTOQUE_DATABASE_URL`, `FATURAMENTO_DATABASE_URL` |
-| Migrações | `ESTOQUE_MIGRATION_DATABASE_URL`, `FATURAMENTO_MIGRATION_DATABASE_URL` — use host Neon direto, sem `-pooler` |
-| Segurança | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `ESTOQUE_SERVICE_TOKEN`, `GATEWAY_SERVICE_TOKEN`, `CORS_ALLOWED_ORIGIN` |
-| Dependências | `REDIS_URL`, `ESTOQUE_SERVICE_URL` |
+| PostgreSQL | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `ESTOQUE_DATABASE_URL`, `FATURAMENTO_DATABASE_URL`, `ESTOQUE_MIGRATION_DATABASE_URL`, `FATURAMENTO_MIGRATION_DATABASE_URL` |
+| Segurança | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `GATEWAY_SERVICE_TOKEN`, `CORS_ALLOWED_ORIGIN` |
 | Mensageria | `RABBITMQ_URL`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`, `RABBITMQ_VHOST`, `RABBITMQ_ENABLED`, `RABBITMQ_PREFETCH_COUNT`, `RABBITMQ_CONSUMER_TIMEOUT_SECONDS`, `RABBITMQ_MAX_RETRIES` |
-| Observabilidade | `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT` (defina `http://jaeger:4317` com `--profile observability` ou collector externo) |
+| Cache e Observabilidade | `REDIS_URL`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT` |
 
-Consulte o contrato completo e os exemplos em [`.env.example`](.env.example).
-
-### Um comando
-
-```bash
-docker-compose up --build
-```
-
-Equivalente no Compose v2:
+### Subir localmente em um comando
 
 ```bash
 docker compose up --build
 ```
 
-O comando sobe dois PostgreSQL, Redis, RabbitMQ, dois jobs de migração, as APIs, o gateway e o frontend com hot reload. Aguarde os migradores terminarem com código `0`. A SPA acessa somente `http://localhost:8080`; não há chamada direta do navegador aos microsserviços.
-
-Os jobs executam EF Core Migrations por meio dos projetos `Estoque.Migrations` e `Faturamento.Migrations`. Para inspecionar ou criar uma migration fora dos containers, restaure a ferramenta versionada com `dotnet tool restore` e use `dotnet ef migrations list/add --project <serviço>/migrations --context <DbContext>`. A aplicação em ambientes compartilhados deve continuar usando os runners `up`, pois eles mantêm advisory lock, conexão direta de DDL e adoção segura do histórico anterior.
-
-| Recurso local | URL | Observação |
-|---|---|---|
-| Frontend | `http://localhost:4200` | Cole no login um JWT fornecido pelo IdP ou gerado localmente conforme abaixo |
-| API Gateway | `http://localhost:8080` | Entrada de todas as rotas de negócio |
-| Estoque direto | `http://localhost:8081` | Diagnóstico local, não usado pela SPA |
-| Faturamento direto | `http://localhost:8082` | Diagnóstico local, não usado pela SPA |
-| RabbitMQ Management | `http://localhost:15672` | Console AMQP para inspecionar exchanges, filas, retry queues e DLQs |
-| Liveness | `http://localhost:8081/health`, `http://localhost:8082/health` | Não consulta dependências |
-| Readiness | `http://localhost:8081/ready`, `http://localhost:8082/ready` | PostgreSQL obrigatório; Redis e RabbitMQ degradam com `200 degraded` |
-| Métricas | `http://localhost:8081/metrics`, `http://localhost:8082/metrics` | Exigem `X-Gateway-Token`; o Prometheus do profile recebe o segredo por config do Compose |
-| Prometheus | `http://localhost:9090` | Perfil `observability`; coleta `/metrics` das APIs e `rabbitmq_prometheus` (`:15692`) |
-| Grafana | `http://localhost:3000` | Perfil `observability`; dashboards provisionados de APIs, circuit breaker e mensageria + datasource Jaeger |
-| Jaeger UI | `http://localhost:16686` | Perfil `observability`; traces distribuídos OTLP ponta a ponta (HTTP + PostgreSQL + RabbitMQ) |
-
-Para desenvolvimento, gere um token HS256 de duas horas com os mesmos `JWT_SECRET`, issuer e audience do Compose:
-
-```powershell
-$JWT = (docker compose exec -T frontend node tools/generate-dev-jwt.mjs).Trim()
-```
-
-Em Bash:
-
-```bash
-JWT="$(docker compose exec -T frontend node tools/generate-dev-jwt.mjs)"
-```
-
-O script recusa execução com `NODE_ENV=production`; ele existe apenas para onboarding/testes locais e smoke de CI/CD, não substitui um provedor de identidade e não entra no runtime nginx publicado.
-
-Observabilidade opcional:
+Com observabilidade completa (Prometheus + Grafana + Jaeger v2):
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up --build
 ```
 
-Prometheus fica em `http://localhost:9090`, Grafana em `http://localhost:3000` e Jaeger UI em `http://localhost:16686`. Os dashboards provisionados mostram disponibilidade, p99 HTTP, taxa 5xx, retries/transições e estado do circuit breaker (`Korpo Services Overview`), além de métricas de RabbitMQ, profundidade de filas, backlog de Outbox, latência p99 de consumo, retries e DLQ (`Korpo Messaging & RabbitMQ`). As credenciais locais estão em `.env.example` e devem ser trocadas fora do desenvolvimento.
-
-## Rotas
-
-Todas as rotas de negócio entram pelo gateway e exigem `Authorization: Bearer <JWT>`. Entre gateway e API, o nginx acrescenta `X-Gateway-Token`; uma chamada direta ao backend apenas com JWT recebe `403`. O cliente nunca deve enviar nem conhecer esse segredo. `X-Correlation-ID` é opcional; o gateway e as APIs aceitam somente 1–128 caracteres seguros ou geram outro valor. Erros seguem RFC 7807 (`application/problem+json`): as APIs acrescentam `errorCode` e `correlationId`; os erros de borda do gateway acrescentam o correlation ID.
-
-### API Gateway
-
-| Método | Endpoint | Autenticação | Destino/descrição |
-|---|---|---:|---|
-| `GET` | `/health` | Não | Liveness do gateway |
-| Vários | `/api/produtos` e `/api/produtos/*` | JWT | `estoque-service`; limite de 100 req/min/IP |
-| Vários | `/api/notas` e `/api/notas/*` | JWT | `faturamento-service`; limite de 100 req/min/IP |
-| `OPTIONS` | rotas `/api/*` | Não | Preflight CORS para a origem explicitamente permitida |
-
-O gateway valida o Bearer token no backend responsável por cada domínio. Assim, parar o estoque não impede a autenticação de `/api/notas` antes que o próprio faturamento execute retry/circuit breaker.
-
-### Estoque
-
-| Método | Endpoint | Contrato principal |
+| Recurso local | URL | Observação |
 |---|---|---|
-| `GET` | `/health` | Liveness `200`; público |
-| `GET` | `/ready` | `200 ok/degraded` se DB responde; `503` se PostgreSQL falha |
-| `GET` | `/metrics` | Métricas Prometheus; exige `X-Gateway-Token`, sem JWT |
-| `POST` | `/api/produtos` | Cria `{ codigo, descricao, saldo }`; `201` |
-| `GET` | `/api/produtos/{id}` | Busca somente produto ativo |
-| `GET` | `/api/produtos?cursor=&limit=` | Keyset por código; limite de 1 a 100; `{ items, nextCursor, hasMore }` |
-| `PUT` | `/api/produtos/{id}` | Altera código/descrição com `expectedVersion` |
-| `PATCH` | `/api/produtos/{id}/saldo` | Debita `quantidade` com `expectedVersion`; nunca deixa saldo negativo |
-| `DELETE` | `/api/produtos/{id}?expectedVersion=N` | Soft delete com optimistic lock; `204` |
-| `POST` | `/api/internal/estoque/baixas` | Baixa atômica em lote; somente faturamento; exige JWT, `X-Service-Token` e `Idempotency-Key` |
-| `POST` | `/api/internal/produtos/resolver` | Resolve em lote somente produtos ativos; exige JWT e `X-Service-Token` do faturamento |
-| `GET` | `/api/internal/auth/validate` | Subrequest do gateway; `204` para JWT válido; não exige `X-Gateway-Token` |
+| Frontend | `http://localhost:4200` | SPA Angular 20.3 (acessa somente o API Gateway) |
+| API Gateway | `http://localhost:8080` | Entrada única de todas as rotas `/api/*` |
+| Estoque direto | `http://localhost:8081` | Diagnóstico local (`/health`, `/ready`, `/metrics`) |
+| Faturamento direto | `http://localhost:8082` | Diagnóstico local (`/health`, `/ready`, `/metrics`) |
+| RabbitMQ Management | `http://localhost:15672` | Console AMQP (`korpo` / `change-me-local`): exchanges, filas, retry e DLQ |
+| Prometheus | `http://localhost:9090` | Perfil `observability`: APIs (`/metrics`) + `rabbitmq_prometheus` (`:15692`) |
+| Grafana | `http://localhost:3000` | Perfil `observability`: dashboards provisionados + datasource Jaeger |
+| Jaeger UI | `http://localhost:16686` | Perfil `observability`: distributed tracing ponta a ponta via OTLP |
 
-Os endpoints internos de baixa e resolução não são roteados ao browser pelo gateway. O payload da baixa é:
-
-```json
-{
-  "operacaoId": "22222222-2222-4222-8222-222222222222",
-  "itens": [
-    { "produtoId": "11111111-1111-4111-8111-111111111111", "quantidade": 1 }
-  ]
-}
-```
-
-A resolução recebe `{ "produtoIds": ["<uuid>"] }` (máximo 100 IDs distintos) e devolve `id`, `codigo` e `descricao` na ordem solicitada. Produto inexistente ou com soft delete faz o lote falhar; o faturamento usa essa resposta como snapshot autoritativo ao criar ou alterar uma nota.
-
-### Faturamento
-
-| Método | Endpoint | Contrato principal |
-|---|---|---|
-| `GET` | `/health` | Liveness `200`; público |
-| `GET` | `/ready` | `200 ok/degraded` se DB responde; `503` se PostgreSQL falha |
-| `GET` | `/metrics` | Métricas Prometheus, inclusive retry e circuit breaker; exige `X-Gateway-Token` |
-| `POST` | `/api/notas` | Cria nota `ABERTA` com itens `{ produtoId, quantidade }`; metadados vêm do estoque; número vem da sequence; `201` |
-| `GET` | `/api/notas?cursor=&limit=` | Keyset por número decrescente; limite de 1 a 100 |
-| `GET` | `/api/notas/{id}` | Busca nota e todos os itens |
-| `PUT` | `/api/notas/{id}` | Substitui itens `{ produtoId, quantidade }` somente enquanto `ABERTA`; renova snapshots pelo estoque |
-| `DELETE` | `/api/notas/{id}` | Exclui somente nota `ABERTA`; `204` |
-| `POST` | `/api/notas/{id}/imprimir` | Exige `Idempotency-Key`; fluxo síncrono (HTTP + Polly), fecha a nota somente após baixa confirmada (`200`) |
-| `POST` | `/api/notas/{id}/imprimir-async` | Exige `Idempotency-Key`; reserva claim e grava comando no Transactional Outbox para baixa via RabbitMQ (`202 Accepted`) |
-| `POST` | `/notas/{id}/imprimir` | Alias disponível diretamente no serviço; não é exposto pelo gateway |
-| `GET` | `/api/internal/auth/validate` | Subrequest do gateway; `204` para JWT válido; não exige `X-Gateway-Token` |
-
-Uma repetição concluída de impressão devolve o resultado persistido e o header `Idempotency-Replayed: true`. Reuso da mesma chave com outro payload/recurso retorna `409`.
-
-Se o processo cair depois de o estoque confirmar, mas antes de o faturamento concluir, a nota conserva a claim `PROCESSING`. Falha ambígua de rede, timeout ou cancelamento faz o mesmo, porque o faturamento não consegue provar se houve commit remoto; o lease é liberado para replay imediato, mas editar/excluir continua bloqueado. O procedimento seguro é repetir a impressão (ou aguardar o fluxo de reconciliação assíncrona via RabbitMQ), que reclama a claim e reconcilia com a baixa idempotente do estoque. Somente uma rejeição determinística confirmada, como saldo insuficiente, muda a claim para `FAILED`.
-
-### Frontend
-
-| Rota | Proteção | Tela |
-|---|---:|---|
-| `/login` | Pública | Entrada do JWT do IdP (em `development`, botão opcional assina HS256 via Web Crypto para o segredo padrão do Compose; removido nos builds `docker`/`staging`/`production`) |
-| `/produtos` | `AuthGuard` | Listagem keyset com infinite scroll, edição e soft delete com `expectedVersion` |
-| `/produtos/novo` | `AuthGuard` | Cadastro com formulário reativo e validação assíncrona de código |
-| `/produtos/{id}/editar` | `AuthGuard` | Edição com `expectedVersion` |
-| `/notas` | `AuthGuard` | Listagem keyset, badges, visualização de itens, exclusão de nota `ABERTA` e impressão idempotente |
-| `/notas/nova` | `AuthGuard` | Emissão de múltiplos itens com `FormArray` |
-| `/notas/{id}/editar` | `AuthGuard` | Edição de itens de nota `ABERTA` com proteção contra alteração de notas fechadas |
-
-## Resiliência da impressão
-
-O fluxo faturamento → estoque aplica:
-
-- timeout de `3 s` por tentativa;
-- tentativa inicial mais 3 retries, com backoff `200 ms`, `400 ms` e `800 ms`;
-- retry apenas para falha de rede, timeout, `408`, `429` ou `5xx`;
-- circuit breaker aberto por `30 s` após 3 operações lógicas consecutivas com falha;
-- transações locais curtas, nunca abertas durante a chamada HTTP;
-- chave downstream estável `nf-impressao:{notaId}` para impedir dupla baixa;
-- resposta `503` amigável quando o estoque falha, mantendo a nota `ABERTA` e uma claim ambígua segura para replay.
-
-No pior caso de timeout, uma operação lógica pode levar aproximadamente `4 × 3 s + 1,4 s = 13,4 s`, além do overhead de rede.
-
-### Teste manual: parar o estoque
-
-1. Suba a stack e valide as APIs:
-
-```bash
-docker compose up --build -d
-docker compose ps
-curl http://localhost:8081/ready
-curl http://localhost:8082/ready
-```
-
-2. Prepare dados determinísticos no ambiente local. Os comandos removem apenas os UUIDs reservados para este roteiro:
-
-```bash
-docker compose exec -T estoque-db psql -U nf_user -d estoque_db -v ON_ERROR_STOP=1 -c "DELETE FROM idempotency_keys WHERE resource_id = '22222222-2222-4222-8222-222222222222'; INSERT INTO produtos (id,codigo,descricao,saldo,version,deleted_at) VALUES ('11111111-1111-4111-8111-111111111111','RESILIENCIA-001','Produto do teste de resiliência',10,1,NULL) ON CONFLICT (id) DO UPDATE SET saldo=10, version=1, deleted_at=NULL, updated_at=CURRENT_TIMESTAMP;"
-
-docker compose exec -T faturamento-db psql -U nf_user -d faturamento_db -v ON_ERROR_STOP=1 -c "DELETE FROM idempotency_keys WHERE resource_id = '22222222-2222-4222-8222-222222222222'; DELETE FROM itens_nota_fiscal WHERE nota_fiscal_id = '22222222-2222-4222-8222-222222222222'; DELETE FROM notas_fiscais WHERE id = '22222222-2222-4222-8222-222222222222'; INSERT INTO notas_fiscais (id,status) VALUES ('22222222-2222-4222-8222-222222222222','ABERTA'); INSERT INTO itens_nota_fiscal (nota_fiscal_id,produto_id,produto_codigo,produto_descricao,quantidade) VALUES ('22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','RESILIENCIA-001','Produto do teste de resiliência',1);"
-```
-
-3. Gere o JWT HS256 local. O helper usa `iss=korpo-auth`, `aud=korpo-services`, expira em duas horas e assina com o mesmo `JWT_SECRET` das APIs:
+Gerar JWT HS256 local para testes (recusa `NODE_ENV=production`):
 
 ```powershell
 $JWT = (docker compose exec -T frontend node tools/generate-dev-jwt.mjs).Trim()
-$NOTA_ID = '22222222-2222-4222-8222-222222222222'
-$IDEMPOTENCY_KEY = "resiliencia-$NOTA_ID"
 ```
-
-O `docker-compose.override.yml` injeta as variáveis necessárias somente no target `dev`. Fora dele, forneça essas variáveis explicitamente para o helper ou use um JWT emitido pelo IdP configurado; token fictício retorna `401` antes de exercitar a resiliência.
-
-4. Pare exatamente o serviço de estoque:
 
 ```bash
-docker stop korp-estoque-service
+JWT="$(docker compose exec -T frontend node tools/generate-dev-jwt.mjs)"
 ```
 
-5. Execute a impressão três vezes pelo gateway. Cada operação esgota seus retries e deve retornar RFC 7807 com `503`; a quarta falha rapidamente porque o circuito está aberto:
+## Rotas
 
-```powershell
-1..4 | ForEach-Object {
-  curl.exe -i -X POST "http://localhost:8080/api/notas/$NOTA_ID/imprimir" `
-    -H "Authorization: Bearer $JWT" `
-    -H "Idempotency-Key: $IDEMPOTENCY_KEY" `
-    -H "X-Correlation-ID: teste-resiliencia-$NOTA_ID"
-}
-```
+Todas as rotas de negócio passam pelo gateway com `Authorization: Bearer <JWT>`. O gateway injeta `X-Gateway-Token` internamente; chamadas diretas ao backend apenas com JWT retornam `403`. Erros seguem RFC 7807 (`application/problem+json`) com `errorCode` e `correlationId`.
 
-6. Confira logs e invariantes:
+### API Gateway
 
-```bash
-docker compose logs faturamento-service
-docker compose exec -T faturamento-db psql -U nf_user -d faturamento_db -c "SELECT id, numero, status, fechada_at FROM notas_fiscais WHERE id = '22222222-2222-4222-8222-222222222222';"
-docker compose exec -T estoque-db psql -U nf_user -d estoque_db -c "SELECT id, saldo, version FROM produtos WHERE id = '11111111-1111-4111-8111-111111111111';"
-```
+| Método | Endpoint | Autenticação | Destino |
+|---|---|---:|---|
+| `GET` | `/health` | Não | Liveness do gateway |
+| Vários | `/api/produtos` e `/api/produtos/*` | JWT | `estoque-service` (100 req/min/IP) |
+| Vários | `/api/notas` e `/api/notas/*` | JWT | `faturamento-service` (100 req/min/IP) |
+| `OPTIONS` | rotas `/api/*` | Não | Preflight CORS para origem permitida |
 
-O resultado obrigatório é nota `ABERTA`, `fechada_at IS NULL`, saldo `10`. Nos logs, procure retries e a transição `Closed → Open`, todos com o correlation ID do teste.
+### Estoque (`estoque-service`)
 
-7. Recupere o estoque, aguarde readiness e os 30 segundos do circuito, então repita com a mesma chave:
+| Método | Endpoint | Contrato principal |
+|---|---|---|
+| `GET` | `/health` | Liveness `200` (público) |
+| `GET` | `/ready` | `200 ok/degraded` se PostgreSQL responde; `503` se PostgreSQL falha |
+| `GET` | `/metrics` | Métricas Prometheus (`X-Gateway-Token`, sem JWT) |
+| `POST` | `/api/produtos` | Cria `{ codigo, descricao, saldo }`, grava `estoque.produto.criado` no Outbox (`201`) |
+| `GET` | `/api/produtos/{id}` | Busca produto ativo |
+| `GET` | `/api/produtos?cursor=&limit=` | Paginação keyset por código (`1..100`) |
+| `PUT` | `/api/produtos/{id}` | Altera detalhes com `expectedVersion` e grava `estoque.produto.atualizado` no Outbox |
+| `PATCH` | `/api/produtos/{id}/saldo` | Debita `quantidade` com `expectedVersion` |
+| `DELETE` | `/api/produtos/{id}?expectedVersion=N` | Soft delete com optimistic lock e grava `estoque.produto.removido` no Outbox (`204`) |
+| `GET` | `/api/internal/auth/validate` | Subrequest do gateway (`204` para JWT válido) |
 
-```bash
-docker start korp-estoque-service
-curl http://localhost:8081/ready
-```
+> Não existem endpoints HTTP internos entre microsserviços no `estoque-service`. Toda baixa originada pelo faturamento entra exclusivamente pela fila RabbitMQ `estoque.baixa.solicitada`.
 
-A nota passa a `FECHADA` e o saldo é debitado uma única vez. Uma nova repetição devolve `Idempotency-Replayed: true` sem nova baixa.
+### Faturamento (`faturamento-service`)
+
+| Método | Endpoint | Contrato principal |
+|---|---|---|
+| `GET` | `/health` | Liveness `200` (público) |
+| `GET` | `/ready` | `200 ok/degraded` se PostgreSQL responde; `503` se PostgreSQL falha |
+| `GET` | `/metrics` | Métricas Prometheus (`X-Gateway-Token`, sem JWT) |
+| `POST` | `/api/notas` | Cria nota `ABERTA` resolvendo metadados localmente na tabela CQRS `produtos_catalogo` (`201`) |
+| `GET` | `/api/notas?cursor=&limit=` | Keyset por número decrescente (`1..100`) |
+| `GET` | `/api/notas/{id}` | Busca nota e itens |
+| `PUT` | `/api/notas/{id}` | Substitui itens enquanto `ABERTA` usando `produtos_catalogo` local |
+| `DELETE` | `/api/notas/{id}` | Exclui nota `ABERTA` sem reserva ativa (`204`) |
+| `POST` | `/api/notas/{id}/imprimir` | Exige `Idempotency-Key`; reserva claim e grava `faturamento.baixa.solicitada` no Outbox (**`202 Accepted`**, `Location: /api/notas/{id}/impressao`) |
+| `POST` | `/api/notas/{id}/imprimir-async` | Alias idêntico a `/api/notas/{id}/imprimir` (`202 Accepted`) |
+| `GET` | `/api/notas/{id}/impressao` | Consulta o status consolidado da Saga: `PENDENTE`, `PROCESSANDO`, `CONCLUIDA` ou `FALHA` (com `erroCodigo`/`erroMensagem`) |
+| `GET` | `/api/internal/auth/validate` | Subrequest do gateway (`204` para JWT válido) |
 
 ## Mensageria assíncrona (RabbitMQ)
 
-Além da comunicação HTTP síncrona preservada (mantendo compatibilidade integral com o contrato síncrono e a suíte existente), os serviços adotam uma camada híbrida de **mensageria assíncrona sobre RabbitMQ** com `RabbitMQ.Client` 7.1.2 nativo, garantindo desacoplamento temporal, escalabilidade horizontal, confiabilidade na entrega e reconciliação automática.
+### Topologia completa de exchanges, filas, retries e DLQs
 
-### Fluxo assíncrono e eventos de domínio
-
-```text
-POST /api/notas/{id}/imprimir-async (Idempotency-Key + X-Correlation-ID)
-  │
-  ▼
-faturamento-service (TX curta PostgreSQL):
-  reserva claim PROCESSING + grava `faturamento.baixa.solicitada` em `outbox_messages`
-  ──► responde 202 Accepted { notaId, operacaoId, status: "PROCESSANDO", correlationId }
-  │
-  ▼ OutboxPublisherWorker (FOR UPDATE SKIP LOCKED + Publisher Confirms + W3C traceparent)
-RabbitMQ — exchange `korpo.events` ──► fila `estoque.baixa.solicitada`
-  │
-  ▼ BaixaEstoqueSolicitadaConsumer (prefetch 10, timeout 10s, ACK manual, Inbox + Idempotência)
-estoque-service (TX curta PostgreSQL):
-  deduplica `inbox_messages` + executa baixa atômica (`nf-impressao:{notaId}`)
-  + grava `estoque.baixa.confirmada` ou `estoque.baixa.rejeitada` em `outbox_messages`
-  │
-  ▼ OutboxPublisherWorker
-RabbitMQ — exchange `korpo.events` ──► fila `faturamento.baixa.resultado`
-  │
-  ▼ ResultadoBaixaConsumer (ACK manual + Inbox)
-faturamento-service (TX curta PostgreSQL):
-  • se confirmada: fecha a nota (`ABERTA` → `FECHADA`), marca claim `COMPLETED` e grava `faturamento.nota.fechada` no Outbox
-  • se rejeitada: marca claim `FAILED` com `errorCode`/`motivo` e mantém a nota `ABERTA`
-```
-
-Complementarmente, os serviços publicam eventos de domínio via Transactional Outbox na exchange `korpo.events`:
-
-- **Faturamento:** `faturamento.baixa.solicitada` (também utilizado para reconciliação assíncrona de claims `PROCESSING` após falhas ambíguas) e `faturamento.nota.fechada`;
-- **Estoque:** `estoque.baixa.confirmada`, `estoque.baixa.rejeitada`, `estoque.produto.criado`, `estoque.produto.atualizado` e `estoque.produto.removido`.
-
-### Topologia de exchanges, retries e DLQ
-
-| Tipo | Nome | Responsabilidade |
+| Tipo | Nome | Binding / Responsabilidade |
 |---|---|---|
-| Exchange `topic` (durable) | `korpo.events` | Roteamento de comandos e eventos de domínio entre microsserviços |
-| Exchange `direct` (durable) | `korpo.retry` | Roteamento para filas de atraso com `x-message-ttl` e retorno automático via DLX |
-| Exchange `direct` (durable) | `korpo.dlx` | Roteamento de mensagens esgotadas ou inválidas (*poison messages*) para DLQs |
-| Fila principal | `estoque.baixa.solicitada` | Comandos de baixa consumidos pelo `estoque-service` (binding `faturamento.baixa.solicitada`) |
-| Fila principal | `faturamento.baixa.resultado` | Resultados de baixa consumidos pelo `faturamento-service` (`estoque.baixa.confirmada` e `estoque.baixa.rejeitada`) |
+| Exchange `topic` (durable) | `korpo.events` | Roteamento de comandos e eventos de domínio |
+| Exchange `direct` (durable) | `korpo.retry` | Roteamento para filas de atraso com `x-message-ttl` |
+| Exchange `direct` (durable) | `korpo.dlx` | Roteamento para Dead-Letter Queues |
+| Fila principal | `faturamento.produtos.catalogo` | Bindings: `estoque.produto.criado`, `estoque.produto.atualizado`, `estoque.produto.removido` (mantém `produtos_catalogo` CQRS) |
+| Fila principal | `estoque.baixa.solicitada` | Binding: `faturamento.baixa.solicitada` (executa baixa atômica no estoque) |
+| Fila principal | `faturamento.baixa.resultado` | Bindings: `estoque.baixa.confirmada`, `estoque.baixa.rejeitada` (fecha nota ou grava rejeição) |
 | Filas de retry | `<fila>.retry.1s`, `<fila>.retry.5s`, `<fila>.retry.30s` | Backoff exponencial escalonado (`1 s` → `5 s` → `30 s`) para falhas transitórias |
-| Dead-Letter Queues | `estoque.baixa.solicitada.dlq`, `faturamento.baixa.resultado.dlq` | Armazenamento seguro para auditoria e reprocessamento manual com headers de diagnóstico |
+| Dead-Letter Queues | `<fila>.dlq` (3 DLQs) | Auditoria e reprocessamento seguro com `x-death-reason`, `x-original-routing-key` e `x-correlation-id` |
 
 ### Confiabilidade, resiliência, idempotência e escalabilidade
 
-- **Confiabilidade (*at-least-once* sem perda silenciosa):** eventos são persistidos em `outbox_messages` na mesma transação local da regra de negócio (sem *dual write*). O `OutboxPublisherWorker` publica com `DeliveryMode = Persistent` e **Publisher Confirms**; consumidores só enviam **`BasicAck`** após commit no PostgreSQL.
-- **Resiliência (timeouts, retry e DLQ):**
-  - timeout de `5 s` na conexão/publicação AMQP e timeout de `10 s` por mensagem no consumidor;
-  - falhas transitórias (banco indisponível, timeout, erro de rede) disparam até **3 retries com backoff exponencial** (`1 s`, `5 s`, `30 s`) via filas de atraso e cabeçalho `x-retry-count`;
-  - falhas permanentes (JSON malformado/contrato inválido — *poison message*) ou retries esgotados seguem para a respectiva **DLQ** com `x-death-reason`, `x-original-routing-key` e `x-correlation-id`;
-  - **degradação graciosa:** se o RabbitMQ ficar indisponível, o PostgreSQL continua aceitando requisições e gravando no Outbox, `/ready` reporta `200 degraded` (`rabbitmq: degraded`) sem derrubar as rotas HTTP síncronas, e o backlog é drenado automaticamente na reconexão.
-- **Idempotência de ponta a ponta:** entregas duplicadas pelo broker são bloqueadas em duas camadas — deduplicação técnica por `message_id` na tabela `inbox_messages` e idempotência de negócio por `nf-impressao:{notaId}` na tabela `idempotency_keys` — impedindo dupla baixa de estoque ou duplo fechamento de nota.
-- **Escalabilidade horizontal:** múltiplas réplicas de cada serviço operam como *competing consumers* com `BasicQos(prefetchCount: 10)` configurável e sem estado de negócio em memória; o worker de Outbox usa `SELECT ... FOR UPDATE SKIP LOCKED` para evitar contenção e publicação duplicada entre instâncias.
+- **Zero dual write (Transactional Outbox):** eventos são gravados em `outbox_messages` na mesma transação ACID da mutação de negócio. O `OutboxPublisherWorker` usa `SELECT ... FOR UPDATE SKIP LOCKED`, `DeliveryMode = Persistent` e **Publisher Confirms**.
+- **Idempotência em duas camadas:** deduplicação técnica por `message_id` na tabela `inbox_messages`, guarda de versão em `produtos_catalogo` para eventos fora de ordem e idempotência de negócio por `nf-impressao:{notaId}` em `idempotency_keys`.
+- **Timeouts, Retry e DLQ:** timeout de `5 s` nas operações AMQP e `10 s` no consumidor; até 3 retries escalonados (`1 s`, `5 s`, `30 s`) para falhas transitórias; encaminhamento imediato à DLQ para *poison messages* (JSON/contrato inválido).
+- **Escalabilidade horizontal (Competing Consumers + KEDA):** `BasicQos(prefetchCount: 10)` por réplica e autoscaling KEDA no Azure Container Apps baseado no tamanho das filas `estoque.baixa.solicitada`, `faturamento.baixa.resultado` e `faturamento.produtos.catalogo`.
 
-### Teste manual: indisponibilidade e fila assíncrona
+### Teste manual de resiliência: parar o `estoque-service`
 
-1. Suba a stack com observabilidade habilitada (`OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up --build -d`) e valide o RabbitMQ Management (`http://localhost:15672`) e o Jaeger (`http://localhost:16686`).
-2. Pare `korp-estoque-service` e chame `POST /api/notas/{id}/imprimir-async` com `Authorization`, `Idempotency-Key` e `X-Correlation-ID`.
-3. Confirme resposta imediata **`202 Accepted`**, mensagem visível na fila `estoque.baixa.solicitada` no RabbitMQ Management e nota ainda `ABERTA` no `faturamento-db`.
-4. Suba novamente `korp-estoque-service`; observe o consumo automático, a baixa única no `estoque-db`, o evento de confirmação em `faturamento.baixa.resultado` e a transição da nota para `FECHADA`.
-5. Pesquise o `X-Correlation-ID` ou o trace no **Jaeger** (`http://localhost:16686`) para visualizar a árvore distribuída atravessando `faturamento-service` → `RabbitMQ` → `estoque-service` → `RabbitMQ` → `faturamento-service`.
+1. Suba a stack com observabilidade: `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 docker compose --profile observability up --build -d`.
+2. Crie um produto pelo gateway (`POST /api/produtos`) e aguarde ~1 s para o evento `estoque.produto.criado` sincronizar `produtos_catalogo` no `faturamento-db`.
+3. Pare o serviço de estoque: `docker stop korp-estoque-service`.
+4. Crie uma nota fiscal (`POST /api/notas`) e solicite a impressão (`POST /api/notas/{id}/imprimir` com `Idempotency-Key` e `X-Correlation-ID`):
+   - **Criação funciona normalmente** (resolve o produto localmente em `produtos_catalogo`, sem depender do estoque online);
+   - **Impressão responde imediatamente `202 Accepted`**, grava o comando no Outbox e publica na fila `estoque.baixa.solicitada`;
+   - `GET /api/notas/{id}/impressao` retorna `statusImpressao: "PROCESSANDO"`.
+5. Inicie novamente o estoque (`docker start korp-estoque-service`):
+   - A fila `estoque.baixa.solicitada` é drenada automaticamente;
+   - O estoque debita o saldo uma única vez e publica `estoque.baixa.confirmada`;
+   - O faturamento fecha a nota (`FECHADA`) e `GET /api/notas/{id}/impressao` passa a retornar `statusImpressao: "CONCLUIDA"`;
+   - No Jaeger (`http://localhost:16686`), o `traceId` W3C conecta ponta a ponta `faturamento-service` → `RabbitMQ` → `estoque-service` → `RabbitMQ` → `faturamento-service`.
 
-## Observabilidade
+## Solução completa na Microsoft Azure (100% pelo Portal — sem IaC)
 
-A solução implementa os três pilares de observabilidade sobre padrões abertos:
+Todo o provisionamento cloud é feito **diretamente pelo Portal da Azure (`https://portal.azure.com`)**, sem nenhum arquivo Bicep/Terraform no repositório. Todos os segredos de banco, cache, mensageria e autenticação ficam exclusivamente no **Azure Key Vault** (acessados pelos containers via **Managed Identity**), enquanto o GitHub Actions cuida apenas de compilar imagens no ACR, rodar os Migration Jobs, atualizar os Container Apps e publicar o SPA no Azure Static Web Apps.
 
-- **Logs estruturados e correlação:** JSON Console com timestamp UTC, `Service`, `CorrelationId`, `TraceId`, `MessageId`, `RoutingKey`, `Queue` e `DurationMs`. O `X-Correlation-ID` atravessa Frontend → Gateway → HTTP interno → `outbox_messages` → headers AMQP → Consumers (sem nunca registrar JWT, tokens S2S, payloads sensíveis ou connection strings).
-- **Métricas (Prometheus + Grafana):**
-  - APIs expõem `/metrics` (protegido por `X-Gateway-Token`) com instrumentação ASP.NET Core, HttpClient, Npgsql, resiliência HTTP (`korp.faturamento.stock.retry`, `korp.faturamento.circuit_breaker.*`) e o medidor `Korp.Messaging` (`korp.messaging.published`, `korp.messaging.consumed`, `korp.messaging.processing.duration`, `korp.messaging.outbox.pending`, `korp.messaging.dlq`).
-  - O broker RabbitMQ expõe `rabbitmq_prometheus` em `:15692` (profundidade de filas, taxa de publish/deliver/ack, mensagens unacked e DLQ), coletado pelo Prometheus junto das APIs.
-  - Grafana (`http://localhost:3000`) provisiona dashboards para saúde HTTP/circuit breaker (`Korpo Services Overview`) e saúde da mensageria/Outbox/DLQ (`Korpo Messaging & RabbitMQ`), além do datasource Jaeger.
-- **Distributed Tracing (OpenTelemetry + Jaeger):**
-  - Spans instrumentados para ASP.NET Core, HttpClient, Npgsql e `ActivitySource` `Korp.Messaging` (`PRODUCER`/`CONSUMER`) com propagação W3C (`traceparent`/`tracestate`) tanto em chamadas HTTP quanto nos headers das mensagens RabbitMQ.
-  - No perfil `--profile observability`, o container **Jaeger** (`:4317` OTLP gRPC / `:16686` UI) recebe os traces dos dois microsserviços quando `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317`; fora desse perfil, a variável continua aceitando qualquer collector externo.
+### Sizing recomendado por ambiente
+
+| Serviço Azure | Staging (`rg-korpo-staging`) | Produção (`rg-korpo-prod`) |
+|---|---|---|
+| Região principal | `Brazil South` (Static Web App em `East US 2`) | `Brazil South` (Static Web App em `East US 2`) |
+| Container Apps (`estoque` / `faturamento`) | `0.25 vCPU / 0.5 GiB`, `min 1 / max 3`, KEDA RabbitMQ | `0.5 vCPU / 1 GiB`, `min 2 / max 10`, Zone Redundant + KEDA RabbitMQ |
+| Container App (`api-gateway`) | `0.25 vCPU / 0.5 GiB`, `min 0 / max 2` | `0.25 vCPU / 0.5 GiB`, `min 2 / max 6` |
+| RabbitMQ 4 (Container App interno) | `0.5 vCPU / 1 GiB` + Azure Files `10 GiB` (LRS) | `1.0 vCPU / 2 GiB` + Azure Files `50 GiB` (ZRS) — ou broker gerenciado `amqps://` |
+| PostgreSQL Flexible Server 16 | `Burstable Standard_B1ms`, `32 GiB`, backup 7 dias | `General Purpose Standard_D2ds_v4`, `64 GiB`, HA Zone Redundant, backup 14 dias |
+| Azure Cache for Redis | `Basic C0` (TLS 1.2) | `Standard C1` (TLS 1.2, SLA 99.9%) |
+| Azure Container Registry | `Basic` | `Standard` |
+| Observabilidade | Log Analytics (30 d) + Application Insights (OTLP) | Log Analytics (90 d) + Application Insights + Managed Prometheus + **Managed Grafana** |
+| Azure Static Web Apps | `Free` | `Standard` |
+
+### Passo a passo pelo Portal da Azure (`portal.azure.com`)
+
+> Substitua `<env>` por `staging` ou `prod` e `<sufixo>` por 4–6 caracteres únicos em recursos de nome global (ACR, PostgreSQL, Redis, Storage e Key Vault).
+
+#### 1. Resource Group e Rede Privada (Virtual Network)
+1. Em **Resource groups → Create**, crie `rg-korpo-<env>` na região **Brazil South**.
+2. Em **Virtual networks → Create** dentro de `rg-korpo-<env>`, crie `vnet-korpo-<env>` (`10.0.0.0/16`) com duas subnets na aba **IP addresses**:
+   - `snet-aca`: `10.0.0.0/23` *(tamanho mínimo `/23` exigido pelo Container Apps)* → em **Subnet delegation**, selecione **`Microsoft.App/environments`**.
+   - `snet-postgres`: `10.0.2.0/24` → em **Subnet delegation**, selecione **`Microsoft.DBforPostgreSQL/flexibleServers`**.
+
+#### 2. Azure Container Registry (ACR)
+1. Em **Container registries → Create**, crie `acrkorpo<env><sufixo>` (apenas letras minúsculas e números) em `rg-korpo-<env>` (`Brazil South`), SKU **Basic** (staging) ou **Standard** (prod).
+2. Mantenha **Admin user: Disabled** (o pull de imagens será autenticado por Managed Identity).
+
+#### 3. Azure Database for PostgreSQL – Flexible Server 16
+1. Em **Azure Database for PostgreSQL → Create → Flexible server**, crie `pg-korpo-<env>-<sufixo>` em `rg-korpo-<env>` (`Brazil South`), versão **16** e SKU da tabela de sizing.
+2. Na aba **Networking**, selecione **Private access (VNet Integration)** → `vnet-korpo-<env>` / `snet-postgres` *(o Portal cria automaticamente a Private DNS Zone `privatelink.postgres.database.azure.com`)*.
+3. Após concluir o provisionamento, abra **Settings → Databases → Add** e crie os dois bancos isolados:
+   - `estoque_db`
+   - `faturamento_db`
+
+#### 4. Azure Cache for Redis (soft dependency)
+1. Em **Azure Cache for Redis → Create**, crie `redis-korpo-<env>-<sufixo>` em `rg-korpo-<env>` (`Brazil South`), SKU **Basic C0** (staging) ou **Standard C1** (prod).
+2. Em **Advanced**, mantenha **Non-TLS port (6379): Disabled** e **Minimum TLS version: 1.2**.
+3. Após criar, abra **Settings → Authentication / Access keys** e copie a **Primary connection string** (porta `:6380`, `ssl=True,abortConnect=False`).
+
+#### 5. Storage Account e Azure File Share (persistência do RabbitMQ)
+1. Em **Storage accounts → Create**, crie `stkorpo<env><sufixo>` (`Brazil South`, **Standard**, redundância **LRS** em staging ou **ZRS** em prod).
+2. Em **Data storage → File shares → + File share**, crie `rabbitmq-data` (`10 GiB` em staging / `50 GiB` em prod).
+3. Anote o **Storage account name** e a chave **key1** em **Security + networking → Access keys** (usados no Passo 8.1).
+
+#### 6. Managed Identity e Azure Key Vault (RBAC)
+1. Em **Managed Identities → Create**, crie a User-Assigned Managed Identity **`id-korpo-apps-<env>`** em `rg-korpo-<env>` (`Brazil South`).
+2. Em **Key vaults → Create**, crie `kv-korpo-<env>-<sufixo>` em `rg-korpo-<env>` (`Brazil South`) com **Permission model: Azure role-based access control (RBAC)**.
+3. Configure as atribuições RBAC (**Access control (IAM) → Add → Add role assignment**):
+   - No **ACR (`acrkorpo...`)**: atribua **`AcrPull`** para a Managed Identity `id-korpo-apps-<env>`.
+   - No **Key Vault (`kv-korpo...`)**: atribua **`Key Vault Secrets User`** para `id-korpo-apps-<env>` e **`Key Vault Secrets Officer`** para o seu usuário do Portal (para cadastrar os segredos abaixo).
+4. No Key Vault, abra **Objects → Secrets → + Generate/Import** e cadastre exatamente estes 7 segredos:
+
+| Nome do Secret no Key Vault | Valor esperado |
+|---|---|
+| `estoque-postgres-url` | `Host=<pg>.postgres.database.azure.com;Port=5432;Database=estoque_db;Username=<admin>;Password=<senha>;SSL Mode=Require;Trust Server Certificate=false` |
+| `faturamento-postgres-url` | `Host=<pg>.postgres.database.azure.com;Port=5432;Database=faturamento_db;Username=<admin>;Password=<senha>;SSL Mode=Require;Trust Server Certificate=false` |
+| `redis-url` | `<redis>.redis.cache.windows.net:6380,password=<chave>,ssl=True,abortConnect=False` |
+| `rabbitmq-password` | `<senha-forte-rabbitmq>` |
+| `rabbitmq-url` | `amqp://korpo:<senha-forte-rabbitmq>@ca-korpo-rabbitmq-<env>:5672/` *(ou `amqps://user:pass@host/vhost` se usar broker gerenciado externo)* |
+| `jwt-secret` | Segredo aleatório com no mínimo 32 caracteres |
+| `gateway-service-token` | Segredo aleatório com no mínimo 32 caracteres |
+
+#### 7. Observabilidade (Log Analytics, Application Insights e Grafana)
+1. Em **Log Analytics workspaces → Create**, crie `law-korpo-<env>` em `rg-korpo-<env>` (`Brazil South`).
+2. Em **Application Insights → Create**, crie `appi-korpo-<env>` (`Brazil South`, modo **Workspace-based** apontando para `law-korpo-<env>`).
+3. *(Opcional em produção)* Crie um **Azure Monitor workspace** (Managed Prometheus) e uma instância de **Azure Managed Grafana** para dashboards e alertas.
+
+#### 8. Container Apps Environment, RabbitMQ, Migration Jobs e Microsserviços
+
+##### 8.1 Container Apps Environment (`cae-korpo-<env>`)
+1. Em **Container Apps Environments → Create**, crie `cae-korpo-<env>` em `rg-korpo-<env>` (`Brazil South`).
+2. Na aba **Networking**, selecione **Use your own virtual network: Yes** → `vnet-korpo-<env>` / `snet-aca`.
+3. Na aba **Monitoring**, selecione **Logs destination: Log Analytics** → `law-korpo-<env>`.
+4. Após criar o environment:
+   - Abra **Settings → Azure Files → Add**, informe nome `rabbitmq-data`, o **Storage account name**, a **key1** (Passo 5), o File share `rabbitmq-data` e **Access mode: Read/Write**.
+   - *(Recomendado para traces W3C)* Abra **Monitoring → OpenTelemetry data** e habilite o agente OTLP gerenciado apontando para o **Application Insights (`appi-korpo-<env>`)** — as APIs já exportam traces/métricas OpenTelemetry sem SDK proprietário.
+
+##### 8.2 Primeira carga das imagens no ACR
+Antes de criar os Jobs e Container Apps que apontam para o ACR, publique a imagem inicial de cada serviço usando o **Azure Cloud Shell** (ícone `>_` no topo do Portal) ou o terminal local com `az login`:
+
+```bash
+az acr build --registry <ACR_NAME> --image estoque-service:latest ./estoque-service
+az acr build --registry <ACR_NAME> --image faturamento-service:latest ./faturamento-service
+az acr build --registry <ACR_NAME> --image api-gateway:latest ./api-gateway
+```
+
+##### 8.3 RabbitMQ 4 interno (`ca-korpo-rabbitmq-<env>`)
+*(Pule este item se optar por broker externo `amqps://` no secret `rabbitmq-url`.)*
+1. Em **Container Apps → Create**, crie `ca-korpo-rabbitmq-<env>` no environment `cae-korpo-<env>`.
+2. Em **Container**, selecione **Docker Hub / public registry**, imagem **`rabbitmq:4-management-alpine`**, recursos `0.5 vCPU / 1 GiB` (staging) ou `1.0 vCPU / 2 GiB` (prod).
+3. Em **Ingress**: habilite **Ingress**, escolha **Limited to Container Apps Environment (Internal)**, **Ingress type: TCP**, **Target port: `5672`** e **Exposed port: `5672`**.
+4. Após criar, ajuste no menu lateral do app:
+   - **Security → Identity → User assigned → Add:** associe `id-korpo-apps-<env>`.
+   - **Settings → Secrets → Add:** crie `rabbitmq-password` como **Key Vault reference** apontando para o secret `rabbitmq-password` usando a identidade `id-korpo-apps-<env>`.
+   - **Application → Containers → Edit and deploy:**
+     - **Environment variables:** `RABBITMQ_DEFAULT_USER=korpo`, `RABBITMQ_DEFAULT_VHOST=/`, `RABBITMQ_DEFAULT_PASS` → *Reference a secret* `rabbitmq-password`.
+     - **Volumes:** adicione volume Azure File `rabbitmq-data` e faça o **Volume mount** no caminho `/var/lib/rabbitmq`.
+   - **Application → Scale:** fixe **Min replicas = `1`** e **Max replicas = `1`**.
+
+##### 8.4 Migration Jobs (`job-korpo-estoque-migrations-<env>` e `job-korpo-faturamento-migrations-<env>`)
+Em **Container Apps Jobs → Create**, crie dois jobs **Manual** no `cae-korpo-<env>` (`Replica timeout: 300s`, `Retry limit: 0`), ambos com Identity `id-korpo-apps-<env>` e pull do seu ACR autenticado via Managed Identity:
+
+| Job | Imagem no ACR | Command override | Arguments | Secret (Key Vault) | Variável de ambiente |
+|---|---|---|---|---|---|
+| `job-korpo-estoque-migrations-<env>` | `<acr>.azurecr.io/estoque-service:latest` | `/app/migrations/Estoque.Migrations` | `up` | `estoque-postgres-url` | `ESTOQUE_MIGRATION_DATABASE_URL` → secret |
+| `job-korpo-faturamento-migrations-<env>` | `<acr>.azurecr.io/faturamento-service:latest` | `/app/migrations/Faturamento.Migrations` | `up` | `faturamento-postgres-url` | `FATURAMENTO_MIGRATION_DATABASE_URL` → secret |
+
+Clique em **Run now** em cada job e confirme status **Succeeded** na aba **Execution history** antes de iniciar as APIs.
+
+##### 8.5 Microsserviços (`ca-korpo-estoque-<env>` e `ca-korpo-faturamento-<env>`)
+Em **Container Apps → Create**, crie `ca-korpo-estoque-<env>` (imagem `estoque-service:latest`) e `ca-korpo-faturamento-<env>` (imagem `faturamento-service:latest`) no `cae-korpo-<env>`, ambos com Identity `id-korpo-apps-<env>` e pull do ACR via Managed Identity:
+
+1. **Ingress (importante):** **Enabled** → **Limited to Container Apps Environment (Internal)** → **HTTP** → **Target port: `8080`** → **marque `Allow insecure connections`** *(necessário para o nginx do gateway encaminhar via HTTP interno `:80` dentro da VNet sem redirecionamento 301)*.
+2. **Secrets (Key Vault references com `id-korpo-apps-<env>`):**
+   - `postgres-url` (apontando para `estoque-postgres-url` no estoque e `faturamento-postgres-url` no faturamento)
+   - `redis-url`, `rabbitmq-url`, `jwt-secret`, `gateway-service-token`
+3. **Variáveis de ambiente** (em ambos os apps):
+   - `ASPNETCORE_ENVIRONMENT=Production`, `ASPNETCORE_URLS=http://+:8080`
+   - `ConnectionStrings__Postgres` → secret `postgres-url`
+   - `Redis__ConnectionString` → secret `redis-url`
+   - `RabbitMq__ConnectionString` → secret `rabbitmq-url`
+   - `RabbitMq__Enabled=true`, `RabbitMq__PrefetchCount=10`, `RabbitMq__ConsumerTimeoutSeconds=10`, `RabbitMq__MaxRetries=3`
+   - `Jwt__Secret` → secret `jwt-secret`, `Jwt__Issuer=korpo-auth`, `Jwt__Audience=korpo-services`
+   - `GATEWAY_SERVICE_TOKEN` → secret `gateway-service-token`
+   - `Cors__AllowedOrigins__0=https://<hostname-do-static-web-app>` *(preencha após o Passo 9)*
+4. **Health probes (Application → Containers → Health probes):**
+   - **Liveness:** HTTP `GET /health` na porta `8080`
+   - **Readiness:** HTTP `GET /ready` na porta `8080`
+5. **Scale + KEDA RabbitMQ (Application → Scale → Add scale rule → Custom):**
+   - Em `ca-korpo-estoque-<env>`: `min 1 / max 3` (staging) ou `min 2 / max 10` (prod) + regra tipo **`rabbitmq`** com metadata `queueName=estoque.baixa.solicitada`, `mode=QueueLength`, `value=20` e autenticação `host` → secret `rabbitmq-url`.
+   - Em `ca-korpo-faturamento-<env>`: `min 1 / max 3` (staging) ou `min 2 / max 10` (prod) + duas regras tipo **`rabbitmq`**: `faturamento.baixa.resultado` (`value=20`) e `faturamento.produtos.catalogo` (`value=50`), ambas com `mode=QueueLength` e auth `host` → secret `rabbitmq-url`.
+
+##### 8.6 API Gateway (`ca-korpo-gateway-<env>`)
+Em **Container Apps → Create**, crie `ca-korpo-gateway-<env>` (imagem `api-gateway:latest`) no `cae-korpo-<env>`, com Identity `id-korpo-apps-<env>` e pull do ACR via Managed Identity:
+
+1. **Ingress:** **Enabled** → **Accepting traffic from anywhere (External)** → **HTTP** → **Target port: `8080`** → mantenha **`Allow insecure connections` desmarcado** *(força HTTPS TLS 1.2+ público)*.
+2. **Secret (Key Vault reference):** `gateway-service-token`.
+3. **Variáveis de ambiente:**
+   - `ESTOQUE_UPSTREAM=ca-korpo-estoque-<env>:80`
+   - `FATURAMENTO_UPSTREAM=ca-korpo-faturamento-<env>:80`
+   - `NGINX_RESOLVER=168.63.129.16` *(DNS interno da Microsoft Azure)*
+   - `GATEWAY_SERVICE_TOKEN` → secret `gateway-service-token`
+   - `CORS_ALLOWED_ORIGIN=https://<hostname-do-static-web-app>` *(preencha após o Passo 9)*
+4. **Health probes:** Liveness e Readiness HTTP `GET /health` na porta `8080`.
+
+#### 9. Azure Static Web Apps (Frontend Angular 20.3)
+1. Em **Static Web Apps → Create**, crie `swa-korpo-<env>` em `rg-korpo-<env>`, região **`East US 2`** *(Static Web Apps não é ofertado em Brazil South, mas entrega via CDN global)*, plano **Free** (staging) ou **Standard** (prod), **Deployment source: Other**.
+2. Após criar, copie o **URL** (`https://<nome>.azurestaticapps.net`) e atualize:
+   - `CORS_ALLOWED_ORIGIN` no `ca-korpo-gateway-<env>`
+   - `Cors__AllowedOrigins__0` em `ca-korpo-estoque-<env>` e `ca-korpo-faturamento-<env>`
+3. Em **Overview → Manage deployment token**, copie o token (será o secret `AZURE_SWA_DEPLOYMENT_TOKEN` no Passo 10).
+
+#### 10. Conectar o GitHub Actions via Azure OIDC (Deploy contínuo sem senhas de banco)
+Os workflows [`cd-staging.yml`](.github/workflows/cd-staging.yml) e [`cd-prod.yml`](.github/workflows/cd-prod.yml) usam **OpenID Connect (OIDC)** com `azure/login@v2` (zero `client_secret` expirável e zero senhas de PostgreSQL/Redis/RabbitMQ no GitHub):
+
+1. No Portal, abra **Microsoft Entra ID → App registrations → + New registration** (ex.: `gh-korpo-deploy`). Anote **Application (client) ID**, **Directory (tenant) ID** e seu **Subscription ID**.
+2. No App Registration, abra **Certificates & secrets → Federated credentials → + Add credential → GitHub Actions deploying Azure resources**:
+   - Crie uma credencial para **Entity type: Environment**, nome **`staging`** (informando sua org/usuário e repositório GitHub).
+   - Crie uma segunda credencial para **Entity type: Environment**, nome **`production`**.
+3. No Resource Group (`rg-korpo-staging` e `rg-korpo-prod`), abra **Access control (IAM) → Add → Add role assignment** e atribua o papel **`Contributor`** ao App Registration `gh-korpo-deploy`.
+4. No GitHub (**Settings → Environments → `staging` e `production`**), cadastre os mesmos nomes em cada environment com os valores do respectivo ambiente:
+
+| Tipo no GitHub Environment | Nome | Origem no Portal da Azure |
+|---|---|---|
+| Secret | `AZURE_CLIENT_ID` | Application (client) ID do App Registration |
+| Secret | `AZURE_TENANT_ID` | Directory (tenant) ID do Microsoft Entra ID |
+| Secret | `AZURE_SUBSCRIPTION_ID` | Subscription ID da assinatura Azure |
+| Secret | `AZURE_SWA_DEPLOYMENT_TOKEN` | Static Web App → *Manage deployment token* |
+| Secret | `JWT_SECRET` | Mesmo valor do secret `jwt-secret` no Key Vault (usado só no smoke test pós-deploy) |
+| Variable | `AZURE_RESOURCE_GROUP` | Ex.: `rg-korpo-staging` / `rg-korpo-prod` |
+| Variable | `AZURE_ACR_NAME` | Nome curto do ACR (sem `.azurecr.io`) |
+| Variable | `AZURE_ESTOQUE_MIGRATION_JOB` | Ex.: `job-korpo-estoque-migrations-staging` |
+| Variable | `AZURE_FATURAMENTO_MIGRATION_JOB` | Ex.: `job-korpo-faturamento-migrations-staging` |
+| Variable | `AZURE_ESTOQUE_APP_NAME` | Ex.: `ca-korpo-estoque-staging` |
+| Variable | `AZURE_FATURAMENTO_APP_NAME` | Ex.: `ca-korpo-faturamento-staging` |
+| Variable | `AZURE_GATEWAY_APP_NAME` | Ex.: `ca-korpo-gateway-staging` |
+| Variable | `AZURE_STATIC_WEB_APP_NAME` | Ex.: `swa-korpo-staging` |
+
+5. **Executar o deploy pelo GitHub Actions:**
+   - **Staging:** abra **Actions → CD Staging (Azure) → Run workflow**.
+   - **Produção:** abra **Actions → CD - Production (Azure) → Run workflow**, informe um `commit_sha` de `main` já verde no `ci.yml` e digite exatamente `DEPLOY`.
+
+### Observabilidade na Azure
+
+- **Logs JSON centralizados:** todos os containers enviam stdout JSON (com `CorrelationId`, `TraceId`, `MessageId`, `Queue`, `RoutingKey`) para o **Log Analytics Workspace** (`ContainerAppConsoleLogs_CL`).
+- **Traces e APM:** o agente OpenTelemetry do Container Apps Environment envia traces W3C (`Korp.Messaging`, ASP.NET Core e Npgsql) para o **Application Insights**, ou diretamente para qualquer collector configurado em `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- **Métricas & Dashboards:** `/metrics` expõe contadores e histogramas Prometheus (`Korp.Messaging`, `Npgsql`, ASP.NET Core), integrável ao **Azure Monitor Workspace (Managed Prometheus)** e **Azure Managed Grafana**.
 
 ## Automação
 
-- `ci.yml`: lint/format .NET e Angular, testes unitários e de integração com PostgreSQL 16, Redis 7 e RabbitMQ 4, gates de cobertura de 80%, build das quatro imagens e Trivy bloqueante com SARIF;
-- `security-weekly.yml`: varredura semanal do repositório e das imagens;
-- `cd-staging.yml`: acionado manualmente via `workflow_dispatch`, executa o deploy ordenado dos três componentes Fly de staging e do projeto Vercel staging, compilado com o environment Angular `staging`;
-- `cd-prod.yml`: promoção manual de um SHA de `main` que já possui CI verde; exige digitar `DEPLOY` e executa estoque → faturamento → gateway → Vercel; a action de setup está fixada em `setup-flyctl@1.6` e o CLI em `0.4.76` para reprodutibilidade;
-- Dependabot semanal para npm, NuGet, Docker e GitHub Actions; `CODEOWNERS` define revisão por área.
-
-Os workflows referenciam os environments GitHub `staging` e `production`. Nos dois, o smoke do gateway usa JWT efêmero para consultar `/api/produtos` e `/api/notas`, confirma a devolução do mesmo `X-Correlation-ID` e valida preflight/origem CORS antes de publicar a SPA; health/readiness e frontend também são verificados. Em produção, o CD testa tanto a URL devolvida pela action Vercel quanto o host canônico e exige uma CSP que autorize o gateway de produção. Staging cancela um deploy anterior quando uma nova execução é disparada; produção não o cancela. Ambos os workflows de CD usam disparo manual (`workflow_dispatch`) no YAML e as protection rules do environment podem exigir aprovação humana adicional.
-
-## Cloud e produção
-
-Nenhuma URL de produção está ativa. A checagem externa de 16/08/2026 encontrou:
-
-| Componente | Host configurado/esperado | Estado |
-|---|---|---|
-| API Gateway | `https://korp-api-gateway.fly.dev` | **Não publicado:** DNS não resolve |
-| Estoque | `https://korp-estoque-service.fly.dev` | **Não publicado:** DNS não resolve; a SPA não o usará diretamente |
-| Faturamento | `https://korp-faturamento-service.fly.dev` | **Não publicado:** DNS não resolve; a SPA não o usará diretamente |
-| Frontend/CORS | `https://korp-notas-fiscais.vercel.app` | **Não publicado:** resposta `404` |
-| Gateway staging | `https://korp-api-gateway-staging.fly.dev` | Configuração e workflow preparados; deploy não comprovado |
-| Frontend staging | `https://korp-notas-fiscais-staging.vercel.app` | Projeto/host estável esperado pelo workflow; deploy não comprovado |
-
-Antes de publicar, configure o environment GitHub `production` com:
-
-| Tipo | Nomes obrigatórios |
-|---|---|
-| Secrets Fly/dados | `FLY_API_TOKEN`, `ESTOQUE_DATABASE_URL` (Neon pooler), `ESTOQUE_MIGRATION_DATABASE_URL` (Neon direto), `FATURAMENTO_DATABASE_URL` (pooler), `FATURAMENTO_MIGRATION_DATABASE_URL` (direto), `REDIS_URL`, `RABBITMQ_URL` (`amqps://...`), `JWT_SECRET` (≥32 caracteres), `ESTOQUE_SERVICE_TOKEN` (≥32 caracteres), `GATEWAY_SERVICE_TOKEN` (≥32 caracteres) |
-| Secrets Vercel | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` |
-| Variables | `ESTOQUE_FLY_APP`, `FATURAMENTO_FLY_APP`, `GATEWAY_FLY_APP` |
-| Variables opcionais | `ESTOQUE_READY_URL`, `FATURAMENTO_READY_URL`, `GATEWAY_HEALTH_URL`; sem elas, o workflow deriva `https://<app>.fly.dev/...` |
-
-O CD valida presença/tamanho e faz stage dos secrets antes de cada deploy. As URLs de aplicação viram `ConnectionStrings__Postgres`; as URLs diretas permanecem `*_MIGRATION_DATABASE_URL`; Redis vira `Redis__ConnectionString`; RabbitMQ vira `RabbitMq__ConnectionString` (com `RabbitMq__Enabled=true`); o JWT vira `Jwt__Secret`; o token faturamento→estoque vira `ServiceAuth__BillingToken` no estoque e `Services__EstoqueServiceToken` no faturamento; e `GATEWAY_SERVICE_TOKEN` recebe o mesmo segredo exclusivo nos três apps. Em produção, placeholders contendo `change-me`, `development` ou `dev-only` são recusados. Só marque uma URL como ativa depois de validar `/health`, `/ready` e o fluxo completo via gateway.
-
-Para promover, abra **Actions → CD - Production → Run workflow**, informe o SHA já validado em `main` e digite exatamente `DEPLOY`. O job recusa commits fora de `main` ou sem execução bem-sucedida de `ci.yml` para o mesmo SHA.
-
-No environment `staging`, use credenciais isoladas: `STAGING_ESTOQUE_DATABASE_URL`, `STAGING_ESTOQUE_MIGRATION_DATABASE_URL`, `STAGING_FATURAMENTO_DATABASE_URL`, `STAGING_FATURAMENTO_MIGRATION_DATABASE_URL`, `STAGING_REDIS_URL`, `STAGING_RABBITMQ_URL`, `STAGING_JWT_SECRET` (≥32), `STAGING_ESTOQUE_SERVICE_TOKEN` (≥32), `STAGING_GATEWAY_SERVICE_TOKEN` (≥32) e `VERCEL_STAGING_PROJECT_ID`, além dos secrets compartilhados `FLY_API_TOKEN`, `VERCEL_TOKEN` e `VERCEL_ORG_ID`. Não aponte staging para bancos, brokers ou tokens de produção.
+- [`ci.yml`](.github/workflows/ci.yml): `dotnet format --verify-no-changes`, Angular ESLint, testes unitários e de integração com PostgreSQL 16, Redis 7 e RabbitMQ 4, gates de cobertura de 80% (.NET e Angular), build das 4 imagens Docker e Trivy bloqueante com SARIF;
+- [`security-weekly.yml`](.github/workflows/security-weekly.yml): varredura semanal de repositório e imagens;
+- [`cd-staging.yml`](.github/workflows/cd-staging.yml) e [`cd-prod.yml`](.github/workflows/cd-prod.yml): deploy automatizado nos recursos criados pelo Portal da Azure via OIDC, ACR, Migration Jobs, atualização de Container Apps e Static Web Apps com smoke test pós-deploy.
 
 ## Documentação técnica
 
-Decisões, LINQ/EF Core, ciclos Angular, tratamento de erros, concorrência, idempotência, mensageria assíncrona (RabbitMQ, Outbox/Inbox, retry e DLQ), observabilidade (logs, Prometheus, Grafana e Jaeger), segurança, SPOFs e trade-offs estão em [TECHNICAL_DETAILS.md](TECHNICAL_DETAILS.md).
+Decisões arquiteturais, Clean Code, CQRS, Saga assíncrona 100% RabbitMQ, EF Core Migrations, concorrência, idempotência, observabilidade, infraestrutura Microsoft Azure, SPOFs e matriz de trade-offs estão detalhados em [TECHNICAL_DETAILS.md](TECHNICAL_DETAILS.md).

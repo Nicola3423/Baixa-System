@@ -2,7 +2,6 @@ using Faturamento.Api.Errors;
 using Faturamento.Api.Health;
 using Faturamento.Application.Interfaces;
 using Faturamento.Application.UseCases;
-using Faturamento.Infrastructure.HttpClients;
 using Faturamento.Infrastructure.Messaging;
 using Faturamento.Infrastructure.Persistence;
 using Faturamento.Infrastructure.Repositories;
@@ -21,10 +20,6 @@ internal static class PersistenceAndMessagingExtensions
             ?? throw new InvalidOperationException("ConnectionStrings:Postgres é obrigatório.");
         var stringConexaoRedis = configuracao["Redis:ConnectionString"]
             ?? throw new InvalidOperationException("Redis:ConnectionString é obrigatório.");
-        var urlEstoque = ResolverUrlEstoque(configuracao["Services:EstoqueUrl"]);
-        var credenciaisEstoque = EstoqueServiceCredentials.Criar(
-            configuracao["Services:EstoqueServiceToken"],
-            ambiente.IsProduction());
         var configuracaoRabbitMq = RabbitMqSettings.DaConfiguracao(
             configuracao,
             ambiente.IsProduction());
@@ -43,12 +38,13 @@ internal static class PersistenceAndMessagingExtensions
         servicos.AddSingleton<IOutboxStore, NpgsqlOutboxStore>();
 
         servicos.AddScoped<INotaRepository, EfNotaRepository>();
-        servicos.AddScoped<IImpressaoRepository, NpgsqlImpressaoRepository>();
+        servicos.AddScoped<IProdutoCatalogoRepository, EfProdutoCatalogoRepository>();
         servicos.AddScoped<IImpressaoAssincronaRepository, NpgsqlImpressaoAssincronaRepository>();
-        servicos.AddScoped<IImprimirNotaUseCase, ImprimirNotaUseCase>();
         servicos.AddScoped<IImprimirNotaAsyncUseCase, ImprimirNotaAsyncUseCase>();
         servicos.AddScoped<IResultadoBaixaEventoHandler, NpgsqlResultadoBaixaEventoHandler>();
         servicos.AddScoped<ResultadoBaixaEventoProcessor>();
+        servicos.AddScoped<IProdutoCatalogoEventoHandler, NpgsqlProdutoCatalogoEventoHandler>();
+        servicos.AddScoped<ProdutoCatalogoEventoProcessor>();
         servicos.AddScoped<NotaUseCases>();
 
         servicos.AddSingleton<IDatabaseReadinessProbe, DatabaseReadinessProbe>();
@@ -57,16 +53,7 @@ internal static class PersistenceAndMessagingExtensions
 
         servicos.AddHostedService<OutboxPublisherWorker>();
         servicos.AddHostedService<FaturamentoRabbitMqConsumerWorker>();
-
-        servicos.AddSingleton<EstoqueResiliencePolicy>();
-        servicos.AddSingleton(credenciaisEstoque);
-        servicos
-            .AddHttpClient<IEstoqueClient, EstoqueHttpClient>(cliente =>
-            {
-                cliente.BaseAddress = urlEstoque;
-                cliente.Timeout = Timeout.InfiniteTimeSpan;
-            })
-            .SetHandlerLifetime(TimeSpan.FromMinutes(5));
+        servicos.AddHostedService<ProdutoCatalogoRabbitMqConsumerWorker>();
 
         servicos.AddProblemDetails();
         servicos.AddExceptionHandler<GlobalExceptionHandler>();
@@ -79,18 +66,5 @@ internal static class PersistenceAndMessagingExtensions
             });
 
         return servicos;
-    }
-
-    private static Uri ResolverUrlEstoque(string? valorUrlEstoque)
-    {
-        if (!Uri.TryCreate(valorUrlEstoque, UriKind.Absolute, out var urlEstoque) ||
-            (!string.Equals(urlEstoque.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(urlEstoque.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException(
-                "Services:EstoqueUrl deve ser uma URL absoluta HTTP ou HTTPS.");
-        }
-
-        return urlEstoque;
     }
 }

@@ -17,7 +17,6 @@ internal static class SecurityExtensions
     {
         var jwt = JwtSettings.DaConfiguracao(configuracao, ambiente);
         var autenticacaoGateway = GatewayAuthSettings.DaConfiguracao(configuracao, ambiente);
-        var autenticacaoServico = ServiceAuthSettings.DaConfiguracao(configuracao, ambiente);
 
         servicos
             .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -72,11 +71,6 @@ internal static class SecurityExtensions
             opcoes.FallbackPolicy = new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build();
-            opcoes.AddPolicy(ServiceAuthSettings.PoliticaFaturamento, politica =>
-            {
-                politica.RequireAuthenticatedUser();
-                politica.RequireAssertion(autenticacaoServico.Corresponde);
-            });
             opcoes.AddPolicy(GatewayAuthSettings.NomePolitica, politica =>
                 politica.RequireAssertion(autenticacaoGateway.Corresponde));
         });

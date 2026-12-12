@@ -10,6 +10,7 @@ public static class MessagingTopology
 
     public const string FilaBaixaSolicitada = "estoque.baixa.solicitada";
     public const string FilaBaixaResultado = "faturamento.baixa.resultado";
+    public const string FilaProdutosCatalogo = "faturamento.produtos.catalogo";
 
     public const string RkBaixaSolicitada = "faturamento.baixa.solicitada";
     public const string RkNotaFechada = "faturamento.nota.fechada";
@@ -96,6 +97,12 @@ public static class MessagingTopology
             canal,
             FilaBaixaResultado,
             [RkBaixaConfirmada, RkBaixaRejeitada],
+            cancellationToken).ConfigureAwait(false);
+
+        await DeclararConjuntoFilaAsync(
+            canal,
+            FilaProdutosCatalogo,
+            [RkProdutoCriado, RkProdutoAtualizado, RkProdutoRemovido],
             cancellationToken).ConfigureAwait(false);
     }
 
